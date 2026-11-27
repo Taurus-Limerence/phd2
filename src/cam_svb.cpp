@@ -32,7 +32,7 @@
  */
 #include "phd.h"
 
-#ifdef SVB_CAMERA
+#if defined(SVB_CAMERA)
 
 # include "cam_svb.h"
 # include "SVBCameraSDK.h"
@@ -89,9 +89,9 @@ private:
     bool StopExposure();
 };
 
-SVBCamera::SVBCamera() : m_buffer(nullptr)
+SVBCamera::SVBCamera() : m_buffer(nullptr), m_buffer_size(0), m_capturing(false), m_cameraId(-1)
 {
-    Name = _T("Svbony Camera");
+    Name = _T("Svbony Camera (Legacy)");
     PropertyDialogType = PROPDLG_WHEN_DISCONNECTED;
     Connected = false;
     m_hasGuideOutput = false; // updated when connected
@@ -158,8 +158,23 @@ void SVBCamera::ShowPropertyDialog()
         dlg.m_bpp16->SetValue(true);
     if (dlg.ShowModal() == wxID_OK)
     {
-        m_bpp = dlg.m_bpp8->GetValue() ? 8 : 16;
+        wxByte newBpp = dlg.m_bpp8->GetValue() ? 8 : 16;
+        m_bpp = newBpp;
         pConfig->Profile.SetInt("/camera/svb/bpp", m_bpp);
+        if (IsSaturationByADU())
+        {
+            unsigned short curSat = GetSaturationADU();
+            if (newBpp == 8 && curSat > 255)
+            {
+                Debug.Write(wxString::Format("SVB: adjusting SaturationADU from %u to 255 for 8-bit mode\n", curSat));
+                SetSaturationByADU(true, 255);
+            }
+            else if (newBpp == 16 && curSat > 0 && curSat <= 255)
+            {
+                Debug.Write(wxString::Format("SVB: adjusting SaturationADU from %u to 65535 for 16-bit mode\n", curSat));
+                SetSaturationByADU(true, 65535);
+            }
+        }
     }
 }
 
@@ -195,7 +210,7 @@ bool SVBCamera::EnumCameras(wxArrayString& names, wxArrayString& ids)
         return true;
     }
 
-    // Find available cameras
+    // Find available legacy SVBCameraSDK cameras
     int numCameras = SVBGetNumOfConnectedCameras();
 
     for (int i = 0; i < numCameras; i++)

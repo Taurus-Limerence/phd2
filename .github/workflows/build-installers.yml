@@ -1,0 +1,219 @@
+name: Build Windows & macOS Installers
+
+on:
+  push:
+    branches:
+      - release-2.6.14-svbonycam
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Windows Installer (x86)
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      WXWIN: C:\wxWidgets-3.0.5
+      VCPKG_DEFAULT_BINARY_CACHE: C:\vcpkg-archives
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache wxWidgets 3.0.5 (Win32 static)
+        id: cache-wx
+        uses: actions/cache@v4
+        with:
+          path: C:\wxWidgets-3.0.5
+          key: wxwidgets-3.0.5-win32-msvc2022-v1
+
+      - name: Build wxWidgets 3.0.5 (Win32 static)
+        if: steps.cache-wx.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars32.bat"
+          curl -fSL -o C:\wxWidgets-3.0.5.zip https://github.com/wxWidgets/wxWidgets/releases/download/v3.0.5/wxWidgets-3.0.5.zip
+          mkdir C:\wxWidgets-3.0.5
+          tar -xf C:\wxWidgets-3.0.5.zip -C C:\wxWidgets-3.0.5
+          del C:\wxWidgets-3.0.5.zip
+          cd /d C:\wxWidgets-3.0.5\build\msw
+          nmake -f makefile.vc BUILD=release SHARED=0 UNICODE=1 RUNTIME_LIBS=dynamic USE_STC=0 USE_WEBVIEW=0 USE_MEDIA=0 USE_RIBBON=0 USE_RICHTEXT=0 USE_QA=0 USE_OPENGL=0 CXXFLAGS="/MP /D_CRT_SECURE_NO_WARNINGS"
+          nmake -f makefile.vc BUILD=debug SHARED=0 UNICODE=1 RUNTIME_LIBS=dynamic USE_STC=0 USE_WEBVIEW=0 USE_MEDIA=0 USE_RIBBON=0 USE_RICHTEXT=0 USE_QA=0 USE_OPENGL=0 CXXFLAGS="/MP /D_CRT_SECURE_NO_WARNINGS"
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg-archives
+          key: vcpkg-win32-2025.12.12-v1
+          restore-keys: |
+            vcpkg-win32-2025.12.12-
+
+      - name: Prepare vcpkg binary cache directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+
+      - name: Configure CMake (Win32)
+        shell: pwsh
+        run: |
+          cmake -S . -B tmp -G "Visual Studio 17 2022" -A Win32 -Wno-dev
+
+      - name: Build PHD2 (Release)
+        shell: pwsh
+        run: |
+          cmake --build tmp --config Release --parallel
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          ctest --test-dir tmp -C Release --output-on-failure
+
+      - name: Build Windows Installer (Inno Setup 6)
+        shell: bash
+        run: |
+          set -euo pipefail
+          V=$(perl -ne '
+            /^\s*#\s*define\s+PHDVERSION[^"]+"([^"]*)/ && do { $v = $1; next };
+            /^\s*#\s*define\s+PHDSUBVER[^"]+"([^"]*)/ && do { $s = $1; print "$v$s"; exit }' src/phd.h)
+          echo "Detected PHD2 version: ${V}"
+          sed -e "s/@VERSION@/${V}/g" phd2-x86.iss.in > tmp/phd2.iss
+          sed -e "s/@VERSION@/${V}/g" README-PHD2.txt.in > tmp/README-PHD2.txt
+          INSTALLER="phd2-v${V}-installer"
+          if command -v iscc.exe >/dev/null 2>&1; then
+            iscc.exe tmp/phd2.iss "/F${INSTALLER}"
+          else
+            "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" tmp/phd2.iss "/F${INSTALLER}"
+          fi
+          ls -lh "tmp/${INSTALLER}.exe"
+
+      - name: Upload Windows Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phd2-windows-installer
+          path: tmp/phd2-*-installer.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS Installer (x86_64 Sonoma+)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env:
+      WX_PREFIX: /Users/runner/wx-install
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools and header dependencies
+        run: |
+          brew update
+          brew install cmake eigen gettext autoconf automake libtool
+
+      - name: Cache static macOS dependencies (wxWidgets 3.2.8, cfitsio, libnova)
+        id: cache-macos-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            /Users/runner/wx-install
+            /Users/runner/static-deps
+          key: macos15-x86_64-wx328-cfitsio450-libnova015-v1
+
+      - name: Build static wxWidgets 3.2.8, cfitsio, and libnova (x86_64)
+        if: steps.cache-macos-deps.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          CORES=$(sysctl -n hw.logicalcpu)
+          mkdir -p /tmp/deps-src "${WX_PREFIX}" /Users/runner/static-deps/include /Users/runner/static-deps/lib
+
+          # 1. Static wxWidgets 3.2.8 (all image/compression libs builtin to avoid Homebrew dylib leaks)
+          cd /tmp/deps-src
+          curl -fSL -o wxWidgets-3.2.8.tar.bz2 https://github.com/wxWidgets/wxWidgets/releases/download/v3.2.8/wxWidgets-3.2.8.tar.bz2
+          tar -xjf wxWidgets-3.2.8.tar.bz2
+          mkdir -p wxWidgets-3.2.8/build-cocoa
+          cd wxWidgets-3.2.8/build-cocoa
+          ../configure \
+            --prefix="${WX_PREFIX}" \
+            --disable-shared \
+            --enable-unicode \
+            --with-osx_cocoa \
+            --with-macosx-version-min=14.0 \
+            --with-libpng=builtin \
+            --with-libjpeg=builtin \
+            --with-libtiff=builtin \
+            --with-zlib=builtin \
+            --with-expat=builtin \
+            --with-regex=builtin \
+            --without-liblzma \
+            --without-libcurl \
+            --disable-debug \
+            CFLAGS="-arch x86_64" \
+            CXXFLAGS="-arch x86_64" \
+            OBJCFLAGS="-arch x86_64" \
+            OBJCXXFLAGS="-arch x86_64" \
+            LDFLAGS="-arch x86_64"
+          make -j"${CORES}"
+          make install
+
+          # 2. Static cfitsio 4.5.0
+          cd /tmp/deps-src
+          curl -fSL -o cfitsio-4.5.0.tar.gz https://heasarc.gsfc.nasa.gov/FTP/software/fitsio/c/cfitsio-4.5.0.tar.gz
+          tar -xzf cfitsio-4.5.0.tar.gz
+          cmake -S cfitsio-4.5.0 -B cfitsio-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DUSE_CURL=OFF \
+            -DUSE_BZIP2=OFF \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DCMAKE_INSTALL_PREFIX=/Users/runner/static-deps
+          cmake --build cfitsio-build -j"${CORES}"
+          cmake --install cfitsio-build
+
+          # 3. Static libnova 0.15.0 (prefer Homebrew static archive if present, then uninstall dylib)
+          brew install libnova || true
+          if [ -f /usr/local/opt/libnova/lib/libnova.a ]; then
+            cp -R /usr/local/opt/libnova/include/* /Users/runner/static-deps/include/
+            cp /usr/local/opt/libnova/lib/libnova.a /Users/runner/static-deps/lib/
+            brew uninstall --ignore-dependencies libnova || true
+          else
+            brew uninstall --ignore-dependencies libnova || true
+            cd /tmp/deps-src
+            curl -fSL -o libnova-0.15.0.tar.gz https://downloads.sourceforge.net/project/libnova/libnova/v%200.15.0/libnova-0.15.0.tar.gz
+            tar -xzf libnova-0.15.0.tar.gz
+            cd libnova-0.15.0
+            ./configure \
+              --prefix=/Users/runner/static-deps \
+              --enable-static \
+              --disable-shared \
+              CFLAGS="-arch x86_64 -mmacosx-version-min=14.0 -Wno-implicit-function-declaration -Wno-implicit-int" \
+              LDFLAGS="-arch x86_64 -mmacosx-version-min=14.0"
+            make -j"${CORES}"
+            make install
+          fi
+
+      - name: Stage static cfitsio and libnova into /usr/local
+        run: |
+          set -euo pipefail
+          cp -R /Users/runner/static-deps/include/* /usr/local/include/
+          cp -R /Users/runner/static-deps/lib/* /usr/local/lib/
+          ls -lh /usr/local/lib/libcfitsio.a /usr/local/lib/libnova.a
+
+      - name: Build PHD2.app and package macOS ZIP
+        env:
+          WXWIN: /Users/runner/wx-install
+        run: |
+          set -euo pipefail
+          export PATH="${WX_PREFIX}/bin:/usr/local/opt/gettext/bin:${PATH}"
+          chmod +x run_cmake-osx build/build-mac run_phd2_macos
+          wx-config --version
+          wx-config --prefix
+          ./build/build-mac
+          ls -lh tmp/PHD2-*.zip
+
+      - name: Upload macOS Installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phd2-macos-installer
+          path: tmp/PHD2-*.zip
+          if-no-files-found: error

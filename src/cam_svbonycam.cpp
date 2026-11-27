@@ -1,0 +1,1144 @@
+/*
+ *  cam_svbonycam.cpp
+ *  Open PHD Guiding
+ *
+ *  Copyright (c) 2026 openphdguiding.org
+ *  All rights reserved.
+ *
+ *  This source code is distributed under the following "BSD" license
+ *  Redistribution and use in source and binary forms, with or without
+ *  modification, are permitted provided that the following conditions are met:
+ *    Redistributions of source code must retain the above copyright notice,
+ *     this list of conditions and the following disclaimer.
+ *    Redistributions in binary form must reproduce the above copyright notice,
+ *     this list of conditions and the following disclaimer in the
+ *     documentation and/or other materials provided with the distribution.
+ *    Neither the name of openphdguiding.org nor the names of its
+ *     contributors may be used to endorse or promote products derived from
+ *     this software without specific prior written permission.
+ *
+ *  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ *  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ *  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ *  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+ *  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ *  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ *  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ *  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ *  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ *  POSSIBILITY OF SUCH DAMAGE.
+ *
+ */
+
+#include "phd.h"
+
+#if defined(SVBONYCAM_CAMERA)
+
+# include "cam_svbonycam.h"
+# include "svbonycam.h"
+# include "image_math.h"
+
+// Svbonycam (ToupTek OEM) API uses these Windows definitions even on non-Windows platforms
+# ifndef S_OK
+#  define S_OK ((HRESULT) 0L)
+#  define S_FALSE ((HRESULT) 1L)
+# endif
+
+struct SvbonyCam
+{
+    enum HwBinMode
+    {
+        HWBIN_NONE = 0,
+        HWBIN_API = 1,
+        HWBIN_ESIZE = 2,
+    };
+
+    HSvbonycam m_h;
+    void *m_buffer;
+    void *m_tmpbuf;
+    wxByte m_bpp; // bits per pixel: 8 or 16
+    bool m_isColor;
+    bool m_hasGuideOutput;
+    bool m_hasBinSkip;
+    double m_devicePixelSize;
+    int m_minGain;
+    int m_maxGain;
+    int m_defaultGainPct;
+    wxSize m_maxSize;
+    wxSize m_curSize;
+    wxRect m_roi;
+    wxByte m_curBin;
+    wxByte m_maxBinning;
+    HwBinMode m_hwBinMode;
+    unsigned int m_bin2ResIdx;
+    wxString m_binMethod;
+    bool m_started;
+    unsigned int m_captureResult;
+    wxMutex m_lock;
+    wxCondition m_cond;
+
+    SvbonyCam()
+        : m_h(nullptr), m_buffer(nullptr), m_tmpbuf(nullptr), m_bpp(16), m_isColor(false), m_hasGuideOutput(false),
+          m_hasBinSkip(false), m_devicePixelSize(3.75), m_minGain(0), m_maxGain(0), m_defaultGainPct(0), m_curBin(1),
+          m_maxBinning(4), m_hwBinMode(HWBIN_NONE), m_bin2ResIdx(0), m_started(false), m_captureResult(0), m_cond(m_lock)
+    {
+    }
+
+    ~SvbonyCam()
+    {
+        ::free(m_buffer);
+        ::free(m_tmpbuf);
+    }
+
+    int gain_pct(int val) const
+    {
+        if (m_maxGain <= m_minGain)
+            return 0;
+        return (val - m_minGain) * 100 / (m_maxGain - m_minGain);
+    }
+
+    int cam_gain(int pct) const { return m_minGain + pct * (m_maxGain - m_minGain) / 100; }
+
+    void StopCapture()
+    {
+        if (m_started)
+        {
+            HRESULT hr;
+            if (FAILED(hr = Svbonycam_Stop(m_h)))
+                Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_Stop failed with status 0x%x\n", hr));
+            m_started = false;
+        }
+    }
+
+    static void __stdcall CamEventCb(unsigned int event, void *arg)
+    {
+        SvbonyCam *cam = static_cast<SvbonyCam *>(arg);
+
+        switch (event)
+        {
+        case SVBONYCAM_EVENT_IMAGE:
+        case SVBONYCAM_EVENT_ERROR:
+        case SVBONYCAM_EVENT_DISCONNECTED:
+        case SVBONYCAM_EVENT_NOFRAMETIMEOUT:
+        case SVBONYCAM_EVENT_NOPACKETTIMEOUT:
+        case SVBONYCAM_EVENT_TRIGGERFAIL:
+            {
+                wxMutexLocker lck(cam->m_lock);
+                cam->m_captureResult = event;
+            }
+            cam->m_cond.Broadcast();
+            break;
+        default:
+            // ignore other events
+            break;
+        }
+    }
+
+    void StartCapture()
+    {
+        if (m_started)
+            return;
+
+        HRESULT hr;
+        if (FAILED(hr = Svbonycam_StartPullModeWithCallback(m_h, &CamEventCb, this)))
+        {
+            Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_StartPullModeWithCallback failed with status 0x%x\n", hr));
+            return;
+        }
+
+        m_started = true;
+    }
+
+    bool _PullImage(void *buf, wxSize *sz)
+    {
+        HRESULT hr;
+        unsigned int width, height;
+        if (SUCCEEDED(hr = Svbonycam_PullImage(m_h, buf, 0, &width, &height)))
+        {
+            sz->x = width;
+            sz->y = height;
+            return true;
+        }
+        Debug.Write(wxString::Format("SVBONYCAM: PullImage failed with status 0x%x\n", hr));
+        return false;
+    }
+
+    bool UseHardwareBinning() const { return m_hwBinMode != HWBIN_NONE; }
+
+    bool UseCpuSoftwareBinning() const { return !UseHardwareBinning() && m_isColor; }
+
+    static unsigned int DigitalBinningVal(unsigned int binning)
+    {
+        switch (binning)
+        {
+        default:
+        case 1:
+            return 1;
+        case 2:
+            return 0x82;
+        case 3:
+            return 0x83;
+        case 4:
+            return 0x84;
+        }
+    }
+
+    bool PullImage(void *buf, wxSize *sz)
+    {
+        if (m_curBin == 1 || !UseCpuSoftwareBinning())
+            return _PullImage(buf, sz);
+
+        // PHD2 default CPU software binning fallback for color sensors without hardware binning
+        if (!_PullImage(m_tmpbuf, sz))
+            return false;
+        if (m_bpp == 8)
+            BinPixels8(buf, m_tmpbuf, *sz, m_curBin);
+        else
+            BinPixels16(buf, m_tmpbuf, *sz, m_curBin);
+        sz->x /= m_curBin;
+        sz->y /= m_curBin;
+        return true;
+    }
+
+    bool GetOption(unsigned int option, int *val)
+    {
+        HRESULT hr;
+        if (SUCCEEDED(hr = Svbonycam_get_Option(m_h, option, val)))
+            return true;
+        Debug.Write(wxString::Format("SVBONYCAM: get_Option(%u) failed with status 0x%x\n", option, hr));
+        return false;
+    }
+
+    bool SetOption(unsigned int option, int val)
+    {
+        HRESULT hr;
+        if (SUCCEEDED(hr = Svbonycam_put_Option(m_h, option, val)))
+            return true;
+        Debug.Write(wxString::Format("SVBONYCAM: put_Option(%u, %d) failed with status 0x%x\n", option, val, hr));
+        return false;
+    }
+
+    void DetectHwBinning(unsigned long long modelFlag)
+    {
+        m_hwBinMode = HWBIN_NONE;
+        m_maxBinning = 1;
+        m_bin2ResIdx = 0;
+        m_binMethod.clear();
+        m_hasBinSkip = (modelFlag & SVBONYCAM_FLAG_BINSKIP_SUPPORTED) != 0;
+
+        // 1) Prefer explicit Hardware Binning API if implemented by the camera
+        int binNum = Svbonycam_get_BinningNumber(m_h);
+        if (binNum > 0)
+        {
+            bool has2x2 = false;
+            for (unsigned int i = 0; i < static_cast<unsigned int>(binNum); ++i)
+            {
+                const char *val = nullptr;
+                if (SUCCEEDED(Svbonycam_get_BinningValue(m_h, i, &val)) && val && strcmp(val, "2x2") == 0)
+                {
+                    has2x2 = true;
+                    break;
+                }
+            }
+            if (has2x2)
+            {
+                wxString firstNonSkip;
+                for (unsigned int i = 0; ; ++i)
+                {
+                    const char *meth = nullptr;
+                    if (FAILED(Svbonycam_get_BinningMethod(m_h, i, &meth)) || !meth)
+                        break;
+                    if (strcmp(meth, "Average") == 0)
+                    {
+                        m_binMethod = _T("Average");
+                        break;
+                    }
+                    if (strcmp(meth, "Add") == 0 && m_binMethod.empty())
+                        m_binMethod = _T("Add");
+                    if (strcmp(meth, "Skip") != 0 && firstNonSkip.empty())
+                        firstNonSkip = wxString::FromUTF8(meth);
+                }
+                if (m_binMethod.empty())
+                    m_binMethod = firstNonSkip;
+
+                m_hwBinMode = HWBIN_API;
+                m_maxBinning = 2;
+            }
+        }
+
+        // 2) Fallback to hardware resolution index (eSize + put_Mode(0) for bin)
+        if (m_hwBinMode == HWBIN_NONE)
+        {
+            int resNum = Svbonycam_get_ResolutionNumber(m_h);
+            int halfW = m_maxSize.x / 2;
+            int halfH = m_maxSize.y / 2;
+            for (unsigned int i = 1; resNum > 1 && i < static_cast<unsigned int>(resNum); ++i)
+            {
+                int w = 0, h = 0;
+                if (FAILED(Svbonycam_get_Resolution(m_h, i, &w, &h)) || w <= 0 || h <= 0)
+                    continue;
+                int num = 0, den = 0;
+                bool hasRatio = SUCCEEDED(Svbonycam_get_ResolutionRatio(m_h, i, &num, &den));
+                bool is2x2Ratio = hasRatio && ((num == 2 && den == 1) || (num == 1 && den == 2));
+                bool isHalfSize = (w == halfW && h == halfH);
+                if (isHalfSize || (is2x2Ratio && w < m_maxSize.x && h < m_maxSize.y))
+                {
+                    m_hwBinMode = HWBIN_ESIZE;
+                    m_bin2ResIdx = i;
+                    m_maxBinning = 2;
+                    if (isHalfSize)
+                        break;
+                }
+            }
+        }
+
+        if (m_hwBinMode == HWBIN_NONE)
+        {
+            // Camera does not support hardware binning: fall back to PHD2 default software/digital binning (1..4)
+            m_maxBinning = 4;
+        }
+
+        Debug.Write(wxString::Format("SVBONYCAM: hw binning mode=%d maxBinning=%u bin2ResIdx=%u binSkip=%d method=%s\n",
+                                     static_cast<int>(m_hwBinMode), static_cast<unsigned int>(m_maxBinning), m_bin2ResIdx,
+                                     m_hasBinSkip ? 1 : 0, m_binMethod));
+    }
+
+    bool SetBinning(unsigned int binning)
+    {
+        if (binning < 1)
+            binning = 1;
+        if (binning > m_maxBinning)
+            binning = m_maxBinning;
+
+        if (!UseHardwareBinning())
+        {
+            // Fallback to PHD2 default software/digital binning
+            if (!UseCpuSoftwareBinning())
+            {
+                if (!SetOption(SVBONYCAM_OPTION_BINNING, DigitalBinningVal(binning)))
+                    return false;
+            }
+            else
+            {
+                Svbonycam_put_Option(m_h, SVBONYCAM_OPTION_BINNING, 1);
+            }
+            m_curBin = static_cast<wxByte>(binning);
+            m_curSize.Set(m_maxSize.x / binning, m_maxSize.y / binning);
+            Debug.Write(wxString::Format("SVBONYCAM: fallback %s binning set to %ux%u, size=%dx%d\n",
+                                         UseCpuSoftwareBinning() ? "software" : "digital", binning, binning, m_curSize.x,
+                                         m_curSize.y));
+            return true;
+        }
+
+        StopCapture();
+        SetRoi(wxRect()); // clear ROI before changing hardware resolution
+
+        // Ensure SDK digital binning is disabled so only hardware binning is active
+        Svbonycam_put_Option(m_h, SVBONYCAM_OPTION_BINNING, 1);
+
+        HRESULT hr = S_OK;
+        if (m_hwBinMode == HWBIN_API)
+        {
+            const char *val = (binning == 2) ? "2x2" : "1x1";
+            wxCharBuffer methBuf = m_binMethod.ToUTF8();
+            const char *meth = m_binMethod.empty() ? nullptr : methBuf.data();
+            hr = Svbonycam_put_Binning(m_h, val, meth);
+            if (FAILED(hr))
+            {
+                Debug.Write(wxString::Format("SVBONYCAM: put_Binning(%s, %s) failed with status 0x%x\n", val,
+                                             meth ? meth : "(null)", hr));
+                return false;
+            }
+        }
+        else if (m_hwBinMode == HWBIN_ESIZE)
+        {
+            if (m_hasBinSkip)
+            {
+                HRESULT hrMode = Svbonycam_put_Mode(m_h, 0); // bin, don't skip
+                if (FAILED(hrMode))
+                    Debug.Write(wxString::Format("SVBONYCAM: put_Mode(0) failed with status 0x%x\n", hrMode));
+            }
+            unsigned int resIdx = (binning == 2) ? m_bin2ResIdx : 0;
+            hr = Svbonycam_put_eSize(m_h, resIdx);
+            if (FAILED(hr))
+            {
+                Debug.Write(wxString::Format("SVBONYCAM: put_eSize(%u) failed with status 0x%x\n", resIdx, hr));
+                return false;
+            }
+        }
+
+        int curW = 0, curH = 0;
+        if (SUCCEEDED(Svbonycam_get_Size(m_h, &curW, &curH)) && curW > 0 && curH > 0)
+        {
+            m_curSize.Set(curW, curH);
+        }
+        else
+        {
+            m_curSize.Set(m_maxSize.x / binning, m_maxSize.y / binning);
+        }
+
+        m_curBin = static_cast<wxByte>(binning);
+        Debug.Write(wxString::Format("SVBONYCAM: hardware binning set to %ux%u, size=%dx%d\n", binning, binning, m_curSize.x,
+                                     m_curSize.y));
+        return true;
+    }
+
+    bool SetRoi(const wxRect& roi)
+    {
+        unsigned int x, y, w, h;
+
+        if (roi.IsEmpty())
+        {
+            x = y = w = h = 0;
+        }
+        else
+        {
+            // Undocumented quirk: Svbonycam_put_Roi expects the y offset inverted relative to
+            // current hardware-binned height (for hardware binning) or un-binned height (for digital/software binning).
+            int refHeight = UseHardwareBinning() ? m_curSize.GetHeight() : m_maxSize.GetHeight();
+            x = roi.GetLeft();
+            y = refHeight - (roi.GetTop() + roi.GetHeight());
+            w = roi.GetWidth();
+            h = roi.GetHeight();
+        }
+
+        HRESULT hr;
+        if (FAILED(hr = Svbonycam_put_Roi(m_h, x, y, w, h)))
+        {
+            Debug.Write(wxString::Format("SVBONYCAM: put_Roi(%u,%u,%u,%u) failed with status 0x%x\n", x, y, w, h, hr));
+            return false;
+        }
+
+        m_roi = roi;
+        return true;
+    }
+};
+
+class CameraSvbonyCam : public GuideCamera
+{
+    SvbonyCam m_cam;
+
+public:
+    CameraSvbonyCam();
+    ~CameraSvbonyCam();
+
+    bool CanSelectCamera() const override { return true; }
+    bool EnumCameras(wxArrayString& names, wxArrayString& ids) override;
+    bool HasNonGuiCapture() override;
+    wxByte BitsPerPixel() override;
+    bool Capture(int duration, usImage&, int, const wxRect& subframe) override;
+    bool Connect(const wxString& camId) override;
+    bool Disconnect() override;
+    bool ST4HasGuideOutput() override;
+    bool ST4HasNonGuiMove() override;
+    bool ST4PulseGuideScope(int direction, int duration) override;
+    void ShowPropertyDialog() override;
+    bool GetDevicePixelSize(double *devPixelSize) override;
+    int GetDefaultCameraGain() override;
+    bool SetCoolerOn(bool on) override;
+    bool SetCoolerSetpoint(double temperature) override;
+    bool GetCoolerStatus(bool *on, double *setpoint, double *power, double *temperature) override;
+    bool GetSensorTemperature(double *temperature) override;
+};
+
+CameraSvbonyCam::CameraSvbonyCam()
+{
+    Debug.Write(wxString::Format("SVBONYCAM: SvbonyCam SDK version %s\n", Svbonycam_Version()));
+
+    Name = _T("Svbony Camera");
+    PropertyDialogType = PROPDLG_WHEN_DISCONNECTED;
+    Connected = false;
+    m_cam.m_hasGuideOutput = true;
+    HasSubframes = true;
+    HasGainControl = true; // workaround: ok to set to false later, but brain dialog will crash if we start false then change to
+                           // true later when the camera is connected
+    m_cam.m_defaultGainPct = GuideCamera::GetDefaultCameraGain();
+    int value = pConfig->Profile.GetInt("/camera/SvbonyCam/bpp", 16);
+    m_cam.m_bpp = value == 8 ? 8 : 16;
+    MaxBinning = 4;
+}
+
+CameraSvbonyCam::~CameraSvbonyCam() { }
+
+bool CameraSvbonyCam::EnumCameras(wxArrayString& names, wxArrayString& ids)
+{
+    SvbonycamDeviceV2 ti[SVBONYCAM_MAX];
+    unsigned int numCameras = Svbonycam_EnumV2(ti);
+    Debug.Write(wxString::Format("SVBONYCAM: found %u cameras\n", numCameras));
+
+    for (unsigned int i = 0; i < numCameras; i++)
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: cam %u: %s,%s\n", i + 1, ti[i].id, ti[i].displayname));
+        names.Add(ti[i].displayname);
+        ids.Add(ti[i].id);
+    }
+
+    return false;
+}
+
+bool CameraSvbonyCam::Connect(const wxString& camIdArg)
+{
+    SvbonycamDeviceV2 ti[SVBONYCAM_MAX];
+    unsigned int numCameras = Svbonycam_EnumV2(ti);
+
+    Debug.Write(wxString::Format("SVBONYCAM: connect: found %u cameras\n", numCameras));
+
+    if (numCameras == 0)
+    {
+        return CamConnectFailed(_("No Svbony cameras detected."));
+    }
+
+    wxString camId(camIdArg);
+    wxString strippedId;
+    if (camId.StartsWith(_T("svbonycam:"), &strippedId))
+        camId = strippedId;
+    if (camId == DEFAULT_CAMERA_ID)
+        camId = ti[0].id;
+
+    const SvbonycamDeviceV2 *info = nullptr;
+    for (unsigned int i = 0; i < numCameras; i++)
+    {
+        if (camId == ti[i].id)
+        {
+            info = &ti[i];
+            Debug.Write(
+                wxString::Format("SVBONYCAM: found matching camera [%s,%s] at idx %d\n", ti[i].id, ti[i].displayname, i));
+            break;
+        }
+        Debug.Write(wxString::Format("SVBONYCAM: skip camera [%s,%s] at idx %d\n", ti[i].id, ti[i].displayname, i));
+    }
+    if (info == nullptr)
+    {
+        return CamConnectFailed(_("Selected Svbony camera not found."));
+    }
+
+    if (!(info->model->flag & SVBONYCAM_FLAG_TRIGGER_SOFTWARE))
+    {
+        return CamConnectFailed(_("Camera does not support software trigger"));
+    }
+
+    m_cam.m_h = Svbonycam_Open(info->id);
+    if (m_cam.m_h == nullptr)
+    {
+        return CamConnectFailed(_("Failed to open Svbony camera."));
+    }
+
+    Connected = true;
+
+    HRESULT hr;
+    if (FAILED(hr = Svbonycam_Stop(m_cam.m_h)))
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_Stop failed with status 0x%x\n", hr));
+    m_cam.m_started = false;
+
+    Name = info->displayname;
+    HasSubframes = (info->model->flag & SVBONYCAM_FLAG_ROI_HARDWARE) != 0;
+    m_cam.m_isColor = (info->model->flag & SVBONYCAM_FLAG_MONO) == 0;
+    HasCooler = (info->model->flag & SVBONYCAM_FLAG_TEC) != 0;
+    m_cam.m_hasGuideOutput = (info->model->flag & SVBONYCAM_FLAG_ST4) != 0;
+
+    Debug.Write(wxString::Format("SVBONYCAM: isColor = %d, hasCooler = %d, hasST4 = %d\n", m_cam.m_isColor, HasCooler,
+                                 m_cam.m_hasGuideOutput));
+
+    if (FAILED(hr = Svbonycam_get_Resolution(m_cam.m_h, 0, &m_cam.m_maxSize.x, &m_cam.m_maxSize.y)))
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_get_Resolution failed with status 0x%x\n", hr));
+        Disconnect();
+        return CamConnectFailed(_("Failed to get camera resolution for Svbony camera."));
+    }
+    m_cam.m_curSize = m_cam.m_maxSize;
+
+    m_cam.DetectHwBinning(info->model->flag);
+    MaxBinning = m_cam.m_maxBinning;
+    if (Binning > MaxBinning)
+        Binning = MaxBinning;
+
+    if (!m_cam.SetBinning(Binning))
+    {
+        Binning = 1;
+        if (!m_cam.SetBinning(Binning))
+        {
+            Disconnect();
+            return CamConnectFailed(_("Failed to initialize camera binning."));
+        }
+    }
+
+    Binning = m_cam.m_curBin;
+    FrameSize = m_cam.m_curSize;
+
+    size_t buffer_size = m_cam.m_maxSize.x * m_cam.m_maxSize.y;
+    if (m_cam.m_bpp != 8)
+        buffer_size *= 2;
+
+    ::free(m_cam.m_buffer);
+    m_cam.m_buffer = ::malloc(buffer_size);
+
+    ::free(m_cam.m_tmpbuf);
+    m_cam.m_tmpbuf = m_cam.UseCpuSoftwareBinning() ? ::malloc(buffer_size) : nullptr;
+
+    float xSize, ySize;
+    m_cam.m_devicePixelSize = 3.75;
+    if (SUCCEEDED(hr = Svbonycam_get_PixelSize(m_cam.m_h, 0, &xSize, &ySize)))
+    {
+        m_cam.m_devicePixelSize = xSize;
+    }
+    else
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_get_PixelSize failed with status 0x%x\n", hr));
+    }
+
+    HasGainControl = false;
+    unsigned short minGain, maxGain, defaultGain;
+    if (SUCCEEDED(hr = Svbonycam_get_ExpoAGainRange(m_cam.m_h, &minGain, &maxGain, &defaultGain)))
+    {
+        m_cam.m_minGain = minGain;
+        m_cam.m_maxGain = maxGain;
+        HasGainControl = maxGain > minGain;
+        m_cam.m_defaultGainPct = m_cam.gain_pct(defaultGain);
+        Debug.Write(wxString::Format("SVBONYCAM: gain range %d .. %d, default = %d (%d%%)\n", minGain, maxGain, defaultGain,
+                                     m_cam.m_defaultGainPct));
+    }
+    else
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_get_ExpoAGainRange failed with status 0x%x\n", hr));
+    }
+
+    if (FAILED(hr = Svbonycam_put_Speed(m_cam.m_h, 0)))
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_put_Speed(0) failed with status 0x%x\n", hr));
+
+    if (FAILED(hr = Svbonycam_put_RealTime(m_cam.m_h, 1)))
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_put_RealTime(1) failed with status 0x%x\n", hr));
+
+    m_cam.SetRoi(wxRect()); // reset ROI
+
+    if (info->model->flag & SVBONYCAM_FLAG_BINSKIP_SUPPORTED)
+    {
+        if (FAILED(hr = Svbonycam_put_Mode(m_cam.m_h, 0))) // bin, don't skip
+            Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_put_Mode(0) failed with status 0x%x\n", hr));
+    }
+
+    m_cam.SetOption(SVBONYCAM_OPTION_PROCESSMODE, 0);
+    m_cam.SetOption(SVBONYCAM_OPTION_RAW, 1);
+    m_cam.SetOption(SVBONYCAM_OPTION_BITDEPTH, m_cam.m_bpp == 8 ? 0 : 1);
+    m_cam.SetOption(SVBONYCAM_OPTION_LINEAR, 0);
+    m_cam.SetOption(SVBONYCAM_OPTION_COLORMATIX, 0);
+    m_cam.SetOption(SVBONYCAM_OPTION_WBGAIN, 0);
+    m_cam.SetOption(SVBONYCAM_OPTION_TRIGGER, 1); // software trigger
+    m_cam.SetOption(SVBONYCAM_OPTION_AUTOEXP_POLICY, 0); // 0="Exposure Only" 1="Exposure Preferred"
+    m_cam.SetOption(SVBONYCAM_OPTION_ROTATE, 0);
+    m_cam.SetOption(SVBONYCAM_OPTION_UPSIDE_DOWN, 0);
+    m_cam.SetOption(SVBONYCAM_OPTION_FFC, 0);
+    m_cam.SetOption(SVBONYCAM_OPTION_DFC, 0);
+    m_cam.SetOption(SVBONYCAM_OPTION_SHARPENING, 0);
+
+    // check camera Conversion Gain
+    bool supportsCG = (info->model->flag & SVBONYCAM_FLAG_CG) != 0;
+    if (supportsCG)
+    {
+        m_cam.SetOption(SVBONYCAM_OPTION_CG, 1);
+    }
+
+    if (FAILED(hr = Svbonycam_put_AutoExpoEnable(m_cam.m_h, 0)))
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_put_AutoExpoEnable(0) failed with status 0x%x\n", hr));
+
+    unsigned short speed;
+    if (SUCCEEDED(hr = Svbonycam_get_Speed(m_cam.m_h, &speed)))
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: speed = %hu, max = %u\n", speed, info->model->maxspeed));
+        if (speed != 0)
+        {
+            Debug.Write("SVBONYCAM: set speed to 0\n");
+            if (FAILED(hr = Svbonycam_put_Speed(m_cam.m_h, 0)))
+                Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_put_Speed(0) failed with status 0x%x\n", hr));
+        }
+    }
+    else
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_get_Speed failed with status 0x%x\n", hr));
+
+    unsigned int fourcc, rawBpp;
+    if (SUCCEEDED(hr = Svbonycam_get_RawFormat(m_cam.m_h, &fourcc, &rawBpp)))
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: raw format = %c%c%c%c bit depth = %u\n", fourcc & 0xff, (fourcc >> 8) & 0xff,
+                                     (fourcc >> 16) & 0xff, fourcc >> 24, rawBpp));
+    }
+    else
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_get_RawFormat failed with status 0x%x\n", hr));
+
+    return false;
+}
+
+bool CameraSvbonyCam::Disconnect()
+{
+    m_cam.StopCapture();
+
+    if (m_cam.m_h)
+    {
+        Svbonycam_Close(m_cam.m_h);
+        m_cam.m_h = nullptr;
+    }
+
+    Connected = false;
+
+    ::free(m_cam.m_buffer);
+    m_cam.m_buffer = nullptr;
+    ::free(m_cam.m_tmpbuf);
+    m_cam.m_tmpbuf = nullptr;
+
+    return false;
+}
+
+inline static int round_down(int v, int m)
+{
+    return v & ~(m - 1);
+}
+
+inline static int round_up(int v, int m)
+{
+    return round_down(v + m - 1, m);
+}
+
+bool CameraSvbonyCam::Capture(int duration, usImage& img, int options, const wxRect& subframe)
+{
+    bool useSubframe = UseSubframes && !subframe.IsEmpty();
+
+    wxByte targetBin = wxMin(Binning > 0 ? Binning : static_cast<wxByte>(1), m_cam.m_maxBinning);
+    if (targetBin != m_cam.m_curBin)
+    {
+        if (m_cam.SetBinning(targetBin))
+        {
+            FrameSize = m_cam.m_curSize;
+            useSubframe = false; // subframe pos is now invalid
+        }
+    }
+
+    if (img.Init(FrameSize))
+    {
+        DisconnectWithAlert(CAPT_FAIL_MEMORY);
+        return true;
+    }
+
+    unsigned int const binning = m_cam.m_curBin;
+    bool const hwBin = m_cam.UseHardwareBinning();
+    wxRect roi;
+
+    if (useSubframe)
+    {
+        // ROI x and y offsets must be even; width and height must be even and >= 16.
+        // Under hardware binning, put_Roi coordinates are relative to m_curSize (scale=1);
+        // under digital/software binning, put_Roi coordinates are relative to m_maxSize (scale=binning).
+        unsigned int const scale = hwBin ? 1U : binning;
+        const wxSize& refSize = hwBin ? m_cam.m_curSize : m_cam.m_maxSize;
+        int maxW = round_down(refSize.GetWidth(), 2);
+        int maxH = round_down(refSize.GetHeight(), 2);
+        int reqLeft = subframe.GetLeft() * scale;
+        int reqTop = subframe.GetTop() * scale;
+        int reqRight = (subframe.GetRight() + 1) * scale;
+        int reqBottom = (subframe.GetBottom() + 1) * scale;
+        int left = round_down(reqLeft, 16);
+        int top = round_down(reqTop, 16);
+        int rightEdge = wxMin(round_up(reqRight, 16), maxW);
+        int bottomEdge = wxMin(round_up(reqBottom, 16), maxH);
+        int w = rightEdge - left;
+        int h = bottomEdge - top;
+        if (w < 16)
+        {
+            left = wxMax(0, rightEdge - 16);
+            w = rightEdge - left;
+        }
+        if (h < 16)
+        {
+            top = wxMax(0, bottomEdge - 16);
+            h = bottomEdge - top;
+        }
+        if (left >= 0 && top >= 0 && w >= 16 && h >= 16 && left <= reqLeft && top <= reqTop && left + w >= reqRight &&
+            top + h >= reqBottom)
+        {
+            roi = wxRect(left, top, w, h);
+        }
+        else
+        {
+            useSubframe = false;
+        }
+    }
+
+    if (roi != m_cam.m_roi)
+    {
+        m_cam.StopCapture();
+        if (!m_cam.SetRoi(roi))
+        {
+            useSubframe = false;
+            roi = wxRect();
+            m_cam.SetRoi(roi);
+        }
+    }
+
+    unsigned int new_exp = duration * 1000U;
+    HRESULT hr;
+    unsigned int cur_exp;
+    if (FAILED(hr = Svbonycam_get_ExpoTime(m_cam.m_h, &cur_exp)) || cur_exp != new_exp)
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: set exposure %u\n", new_exp));
+        if (FAILED(hr = Svbonycam_put_ExpoTime(m_cam.m_h, new_exp)))
+            Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_put_ExpoTime(%u) failed with status 0x%x\n", new_exp, hr));
+    }
+
+    unsigned short new_gain = m_cam.cam_gain(GuideCameraGain);
+    unsigned short cur_gain;
+    if (FAILED(hr = Svbonycam_get_ExpoAGain(m_cam.m_h, &cur_gain)) || new_gain != cur_gain)
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: set gain %d%% %hu\n", GuideCameraGain, new_gain));
+        if (FAILED(hr = Svbonycam_put_ExpoAGain(m_cam.m_h, new_gain)))
+            Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_put_ExpoAGain(%u) failed with status 0x%x\n", new_gain, hr));
+    }
+
+    { // lock scope
+        wxMutexLocker lck(m_cam.m_lock);
+        m_cam.m_captureResult = 0;
+    }
+
+    m_cam.StartCapture();
+
+    if (FAILED(hr = Svbonycam_Trigger(m_cam.m_h, 1)))
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_Trigger(1) failed with status 0x%x\n", hr));
+
+    // "The timeout is recommended for not less than (Exposure Time * 102% + 8 Seconds)."
+    CameraWatchdog watchdog(duration * 102 / 100, GetTimeoutMs());
+
+    { // lock scope
+        wxMutexLocker lck(m_cam.m_lock);
+        while (m_cam.m_captureResult == 0 && !WorkerThread::InterruptRequested() && !watchdog.Expired())
+        {
+            m_cam.m_cond.WaitTimeout(200);
+        }
+    } // lock scope
+
+    if (m_cam.m_captureResult != SVBONYCAM_EVENT_IMAGE)
+    {
+        if (m_cam.m_captureResult != 0)
+        {
+            Debug.Write(wxString::Format("SVBONYCAM: capture failed with status 0x%x\n", m_cam.m_captureResult));
+
+            wxString err;
+            switch (m_cam.m_captureResult)
+            {
+            case SVBONYCAM_EVENT_DISCONNECTED:
+                err = _("Capture failed: the camera disconnected");
+                break;
+            case SVBONYCAM_EVENT_NOFRAMETIMEOUT:
+            case SVBONYCAM_EVENT_NOPACKETTIMEOUT:
+                err = _("Capture failed: the camera reported a timeout");
+                break;
+            case SVBONYCAM_EVENT_ERROR:
+            case SVBONYCAM_EVENT_TRIGGERFAIL:
+            default:
+                err = _("Capture failed: the camera reported an error");
+                break;
+            }
+            DisconnectWithAlert(err, RECONNECT);
+        }
+        else if (WorkerThread::InterruptRequested())
+        {
+            Debug.Write("SVBONYCAM: interrupt requested\n");
+            m_cam.StopCapture();
+        }
+        else // watchdog.Expired()
+        {
+            Debug.Write("SVBONYCAM: capture timed-out\n");
+            m_cam.StopCapture();
+            DisconnectWithAlert(CAPT_FAIL_TIMEOUT);
+        }
+        return true;
+    }
+
+    void *buf;
+    wxSize sz;
+
+    if (useSubframe || m_cam.m_bpp == 8)
+        buf = m_cam.m_buffer;
+    else
+        buf = img.ImageData;
+
+    if (!m_cam.PullImage(buf, &sz))
+    {
+        DisconnectWithAlert(_("Capture failed, unable to pull image data from camera"), RECONNECT);
+        return true;
+    }
+
+    if (useSubframe)
+    {
+        img.Subframe = subframe;
+        img.Clear();
+
+        int xofs = hwBin ? (subframe.GetLeft() - roi.GetLeft()) : (subframe.GetLeft() * binning - roi.GetLeft()) / binning;
+        int yofs = hwBin ? (subframe.GetTop() - roi.GetTop()) : (subframe.GetTop() * binning - roi.GetTop()) / binning;
+
+        int dxr = sz.x - subframe.width - xofs;
+        if (m_cam.m_bpp == 8)
+        {
+            const unsigned char *src = static_cast<unsigned char *>(m_cam.m_buffer) + yofs * sz.x;
+            unsigned short *dst = img.ImageData + subframe.GetTop() * FrameSize.GetWidth() + subframe.GetLeft();
+            for (int y = 0; y < subframe.height; y++)
+            {
+                unsigned short *d = dst;
+                src += xofs;
+                for (int x = 0; x < subframe.width; x++)
+                    *d++ = (unsigned short) *src++;
+                src += dxr;
+                dst += FrameSize.GetWidth();
+            }
+        }
+        else // bpp == 16
+        {
+            const unsigned short *src = static_cast<unsigned short *>(m_cam.m_buffer) + yofs * sz.x;
+            unsigned short *dst = img.ImageData + subframe.GetTop() * FrameSize.GetWidth() + subframe.GetLeft();
+            for (int y = 0; y < subframe.height; y++)
+            {
+                src += xofs;
+                memcpy(dst, src, subframe.width * sizeof(unsigned short));
+                src += subframe.width + dxr;
+                dst += FrameSize.GetWidth();
+            }
+        }
+    }
+    else
+    {
+        if (m_cam.m_bpp == 8)
+        {
+            const unsigned char *src = static_cast<unsigned char *>(m_cam.m_buffer);
+            for (unsigned int i = 0; i < img.NPixels; i++)
+                img.ImageData[i] = *src++;
+        }
+        else
+        {
+            // 16-bit, no subframe: data pulled directly to ImageData
+        }
+    }
+
+    if (options & CAPTURE_SUBTRACT_DARK)
+        SubtractDark(img);
+    if (m_cam.m_isColor && binning == 1 && (options & CAPTURE_RECON))
+        QuickLRecon(img);
+
+    return false;
+}
+
+bool CameraSvbonyCam::ST4HasGuideOutput()
+{
+    return m_cam.m_hasGuideOutput;
+}
+
+bool CameraSvbonyCam::ST4HasNonGuiMove()
+{
+    return true;
+}
+
+inline static int GetSvbonycamDirection(int direction)
+{
+    switch (direction)
+    {
+    default:
+    case NORTH:
+        return 0;
+    case EAST:
+        return 2;
+    case WEST:
+        return 3;
+    case SOUTH:
+        return 1;
+    }
+}
+
+bool CameraSvbonyCam::ST4PulseGuideScope(int direction, int duration)
+{
+    int d = GetSvbonycamDirection(direction);
+
+    MountWatchdog watchdog(duration, 5000);
+
+    HRESULT hr;
+    if (FAILED(hr = Svbonycam_ST4PlusGuide(m_cam.m_h, d, duration)))
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_ST4PlusGuide(%d,%d) failed status = 0x%x\n", d, duration, hr));
+        return true;
+    }
+
+    while (true)
+    {
+        long elapsed = watchdog.Time();
+        unsigned long delay = elapsed < duration ? wxMin(duration - elapsed, 200) : 10;
+        wxMilliSleep(delay);
+        if (Svbonycam_ST4PlusGuideState(m_cam.m_h) != S_OK)
+            return false; // pulse completed
+        if (WorkerThread::TerminateRequested())
+            return true;
+        if (watchdog.Expired())
+        {
+            // try to stop it:
+            Svbonycam_ST4PlusGuide(m_cam.m_h, 4 /* STOP */, 1);
+            Debug.Write("SVBONYCAM: Mount watchdog timed-out waiting for ST4 pulse to finish\n");
+            return true;
+        }
+    }
+}
+
+struct SvbonyCamDlg : public wxDialog
+{
+    wxRadioButton *m_bpp8;
+    wxRadioButton *m_bpp16;
+    SvbonyCamDlg();
+};
+
+SvbonyCamDlg::SvbonyCamDlg() : wxDialog(wxGetApp().GetTopWindow(), wxID_ANY, _("Svbony Camera Properties"))
+{
+    SetSizeHints(wxDefaultSize, wxDefaultSize);
+
+    wxBoxSizer *bSizer12 = new wxBoxSizer(wxVERTICAL);
+    wxStaticBoxSizer *sbSizer3 = new wxStaticBoxSizer(new wxStaticBox(this, wxID_ANY, _("Camera Mode")), wxHORIZONTAL);
+
+    m_bpp8 = new wxRadioButton(this, wxID_ANY, _("8-bit"));
+    m_bpp16 = new wxRadioButton(this, wxID_ANY, _("16-bit"));
+    sbSizer3->Add(m_bpp8, 0, wxALL, 5);
+    sbSizer3->Add(m_bpp16, 0, wxALL, 5);
+    bSizer12->Add(sbSizer3, 1, wxEXPAND, 5);
+
+    wxStdDialogButtonSizer *sdbSizer2 = new wxStdDialogButtonSizer();
+    wxButton *sdbSizer2OK = new wxButton(this, wxID_OK);
+    wxButton *sdbSizer2Cancel = new wxButton(this, wxID_CANCEL);
+    sdbSizer2->AddButton(sdbSizer2OK);
+    sdbSizer2->AddButton(sdbSizer2Cancel);
+    sdbSizer2->Realize();
+    bSizer12->Add(sdbSizer2, 0, wxALL | wxEXPAND, 5);
+
+    SetSizer(bSizer12);
+    Layout();
+    Fit();
+
+    Centre(wxBOTH);
+}
+
+void CameraSvbonyCam::ShowPropertyDialog()
+{
+    SvbonyCamDlg dlg;
+    int value = pConfig->Profile.GetInt("/camera/SvbonyCam/bpp", m_cam.m_bpp);
+    if (value == 8)
+        dlg.m_bpp8->SetValue(true);
+    else
+        dlg.m_bpp16->SetValue(true);
+    if (dlg.ShowModal() == wxID_OK)
+    {
+        wxByte newBpp = dlg.m_bpp8->GetValue() ? 8 : 16;
+        m_cam.m_bpp = newBpp;
+        pConfig->Profile.SetInt("/camera/SvbonyCam/bpp", m_cam.m_bpp);
+        if (IsSaturationByADU())
+        {
+            unsigned short curSat = GetSaturationADU();
+            if (newBpp == 8 && curSat > 255)
+            {
+                Debug.Write(wxString::Format("SVBONYCAM: adjusting SaturationADU from %u to 255 for 8-bit mode\n", curSat));
+                SetSaturationByADU(true, 255);
+            }
+            else if (newBpp == 16 && curSat > 0 && curSat <= 255)
+            {
+                Debug.Write(wxString::Format("SVBONYCAM: adjusting SaturationADU from %u to 65535 for 16-bit mode\n", curSat));
+                SetSaturationByADU(true, 65535);
+            }
+        }
+    }
+}
+
+bool CameraSvbonyCam::HasNonGuiCapture()
+{
+    return true;
+}
+
+wxByte CameraSvbonyCam::BitsPerPixel()
+{
+    return m_cam.m_bpp;
+}
+
+bool CameraSvbonyCam::GetDevicePixelSize(double *devPixelSize)
+{
+    if (!Connected)
+        return true;
+
+    *devPixelSize = m_cam.m_devicePixelSize;
+    return false;
+}
+
+int CameraSvbonyCam::GetDefaultCameraGain()
+{
+    return m_cam.m_defaultGainPct;
+}
+
+bool CameraSvbonyCam::SetCoolerOn(bool on)
+{
+    return m_cam.SetOption(SVBONYCAM_OPTION_TEC, on ? 1 : 0) ? false : true;
+}
+
+bool CameraSvbonyCam::SetCoolerSetpoint(double temperature)
+{
+    int val = (int) (temperature * 10.);
+    int range = 0;
+    if (m_cam.GetOption(SVBONYCAM_OPTION_TECTARGET_RANGE, &range))
+    {
+        int minVal = (short) (range & 0xffff);
+        int maxVal = (short) ((range >> 16) & 0xffff);
+        if (maxVal > minVal)
+        {
+            val = wxMax(val, minVal);
+            val = wxMin(val, maxVal);
+        }
+    }
+
+    return m_cam.SetOption(SVBONYCAM_OPTION_TECTARGET, val) ? false : true;
+}
+
+bool CameraSvbonyCam::GetCoolerStatus(bool *on, double *setpoint, double *power, double *temperature)
+{
+    bool err = false;
+    int onval, targ, vcur, vmax;
+
+    if (m_cam.GetOption(SVBONYCAM_OPTION_TEC, &onval))
+        *on = onval != 0;
+    else
+        err = true;
+
+    if (m_cam.GetOption(SVBONYCAM_OPTION_TECTARGET, &targ))
+        *setpoint = targ / 10.0;
+    else
+        err = true;
+
+    if (m_cam.GetOption(SVBONYCAM_OPTION_TEC_VOLTAGE, &vcur) &&
+        m_cam.GetOption(SVBONYCAM_OPTION_TEC_VOLTAGE_MAX, &vmax) && vmax > 0)
+    {
+        *power = vcur * 100.0 / vmax;
+    }
+    else
+        err = true;
+
+    if (GetSensorTemperature(temperature))
+        err = true;
+
+    return err;
+}
+
+bool CameraSvbonyCam::GetSensorTemperature(double *temperature)
+{
+    HRESULT hr;
+    short val;
+
+    if (FAILED(hr = Svbonycam_get_Temperature(m_cam.m_h, &val)))
+    {
+        Debug.Write(wxString::Format("SVBONYCAM: Svbonycam_get_Temperature failed with status 0x%x\n", hr));
+        return true;
+    }
+
+    *temperature = val / 10.0;
+    return false;
+}
+
+GuideCamera *SvbonyCamCameraFactory::MakeSvbonyCamCamera()
+{
+    return new CameraSvbonyCam();
+}
+
+#endif // defined(SVBONYCAM_CAMERA)

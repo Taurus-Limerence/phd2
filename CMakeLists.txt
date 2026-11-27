@@ -220,6 +220,8 @@ set(cam_SRC
   ${phd_src_dir}/cam_StarShootDSCI.h
   ${phd_src_dir}/cam_svb.cpp
   ${phd_src_dir}/cam_svb.h
+  ${phd_src_dir}/cam_svbonycam.cpp
+  ${phd_src_dir}/cam_svbonycam.h
   ${phd_src_dir}/cam_sxv.cpp
   ${phd_src_dir}/cam_sxv.h
   ${SXV_PLATFORM_SRC}
@@ -683,6 +685,17 @@ if(APPLE)
       COMMAND install_name_tool -change @rpath/libtoupcam.dylib
                    @executable_path/../Frameworks/libtoupcam.dylib $<TARGET_FILE:phd2>
       COMMENT "Updating dylib path for libtoupcam.dylib"
+    )
+  endif()
+
+  if(svbonycam)
+    set_source_files_properties(${svbonycam} PROPERTIES MACOSX_PACKAGE_LOCATION Frameworks)
+    add_custom_command(
+      TARGET phd2
+      POST_BUILD
+      COMMAND install_name_tool -change @rpath/libsvbonycam.dylib
+                   @executable_path/../Frameworks/libsvbonycam.dylib $<TARGET_FILE:phd2>
+      COMMENT "Updating dylib path for libsvbonycam.dylib"
     )
   endif()
 

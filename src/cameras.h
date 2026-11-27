@@ -103,6 +103,10 @@
 #   define SVB_CAMERA
 #  endif
 
+#  ifdef HAVE_SVBONYCAM_CAMERA
+#   define SVBONYCAM_CAMERA
+#  endif
+
 #  ifdef HAVE_SXV_CAMERA
 #   define SXV
 #  endif
@@ -157,6 +161,10 @@
 #   define SVB_CAMERA
 #  endif
 
+#  ifdef HAVE_SVBONYCAM_CAMERA
+#   define SVBONYCAM_CAMERA
+#  endif
+
 # elif defined(__linux__) || defined(__FreeBSD__)
 
 #  define SIMULATOR
@@ -186,6 +194,10 @@
 #  endif
 #  ifdef HAVE_SVB_CAMERA
 #   define SVB_CAMERA
+#  endif
+
+#  ifdef HAVE_SVBONYCAM_CAMERA
+#   define SVBONYCAM_CAMERA
 #  endif
 // this should work ... needs testing
 // # define OPENSSAG

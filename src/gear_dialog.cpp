@@ -1194,6 +1194,26 @@ bool GearDialog::DoConnectCamera(bool autoReconnecting)
         Debug.Write(wxString::Format("FrameSize=(%d,%d)\n", m_pCamera->FrameSize.x, m_pCamera->FrameSize.y));
         Debug.Write(wxString::Format("PixelSize=%.2f\n", m_pCamera->GetCameraPixelSize()));
         Debug.Write(wxString::Format("BitsPerPixel=%u\n", m_pCamera->BitsPerPixel()));
+
+        wxByte bpp = m_pCamera->BitsPerPixel();
+        if (m_pCamera->IsSaturationByADU() && bpp >= 8 && bpp <= 16)
+        {
+            unsigned short maxADU = static_cast<unsigned short>((1U << bpp) - 1);
+            unsigned short curSat = m_pCamera->GetSaturationADU();
+            if (curSat > maxADU)
+            {
+                Debug.Write(wxString::Format("SaturationADU %u exceeds %u-bit max %u, adjusting to %u\n", curSat, bpp, maxADU,
+                                             maxADU));
+                m_pCamera->SetSaturationByADU(true, maxADU);
+            }
+            else if (bpp > 8 && curSat > 0 && curSat <= 255)
+            {
+                Debug.Write(wxString::Format("SaturationADU %u is 8-bit value on %u-bit camera, adjusting to %u\n", curSat, bpp,
+                                             maxADU));
+                m_pCamera->SetSaturationByADU(true, maxADU);
+            }
+        }
+
         Debug.Write(wxString::Format("HasGainControl=%d\n", m_pCamera->HasGainControl));
 
         if (m_pCamera->HasGainControl)

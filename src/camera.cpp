@@ -90,6 +90,10 @@ wxSize UNDEFINED_FRAME_SIZE = wxSize(0, 0);
 # include "cam_svb.h"
 #endif
 
+#if defined(SVBONYCAM_CAMERA)
+# include "cam_svbonycam.h"
+#endif
+
 #if defined(ZWO_ASI)
 # include "cam_zwo.h"
 #endif
@@ -336,8 +340,11 @@ wxArrayString GuideCamera::GuideCameraList()
 #if defined(SBIGROTATOR_CAMERA)
     CameraList.Add(_T("SBIG Rotator"));
 #endif
-#if defined(SVB_CAMERA)
+#if defined(SVBONYCAM_CAMERA)
     CameraList.Add(_T("Svbony Camera"));
+#endif
+#if defined(SVB_CAMERA)
+    CameraList.Add(_T("Svbony Camera (Legacy)"));
 #endif
 #if defined(SXV)
     CameraList.Add(_T("Starlight Xpress SXV"));
@@ -507,8 +514,12 @@ GuideCamera *GuideCamera::Factory(const wxString& choice)
         else if (choice.Contains(_T("Orion StarShoot DSCI")))
             pReturn = new CameraStarShootDSCI();
 #endif
+#if defined(SVBONYCAM_CAMERA)
+        else if (choice == _T("Svbony Camera") || choice == _T("Svbony Camera (SVBONYCAM)"))
+            pReturn = SvbonyCamCameraFactory::MakeSvbonyCamCamera();
+#endif
 #if defined(SVB_CAMERA)
-        else if (choice == _T("Svbony Camera"))
+        else if (choice == _T("Svbony Camera (Legacy)"))
             pReturn = SVBCameraFactory::MakeSVBCamera();
 #endif
 #if defined(OGMA_CAMERA)

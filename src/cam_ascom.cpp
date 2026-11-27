@@ -66,6 +66,13 @@ class CameraASCOM : public GuideCamera
     wxByte m_bitsPerPixel;
     wxByte m_curBin;
     double m_driverPixelSize;
+    DISPID m_dispidGain;
+    int m_minGain;
+    int m_maxGain;
+    int m_defaultGainPct;
+    int m_curGain;
+    int m_appliedGainPct;
+    bool m_setupDialogOpened;
 
 public:
     bool Color;
@@ -81,6 +88,7 @@ public:
     bool ST4PulseGuideScope(int direction, int duration) override;
     wxByte BitsPerPixel() override;
     bool GetDevicePixelSize(double *devPixelSize) override;
+    int GetDefaultCameraGain() override;
     bool SetCoolerOn(bool on) override;
     bool SetCoolerSetpoint(double temperature) override;
     bool GetCoolerStatus(bool *on, double *setpoint, double *power, double *temperature) override;
@@ -88,6 +96,8 @@ public:
 
 private:
     bool Create(DispatchObj *obj, DispatchClass *cls);
+    int GainPct(int val) const;
+    int CamGain(int pct) const;
 
     bool AbortExposure();
 
@@ -104,6 +114,100 @@ inline static void LogExcep(HRESULT hr, const wxString& prefix, const EXCEPINFO&
     Debug.Write(wxString::Format("%s: [%x] %s\n", prefix, hr, _com_error(hr).ErrorMessage()));
     if (hr == DISP_E_EXCEPTION)
         Debug.AddLine(ExcepMsg(prefix, excep));
+}
+
+static bool VariantToInt(const Variant& v, int *out)
+{
+    switch (v.vt)
+    {
+    case VT_I2:
+        *out = v.iVal;
+        return true;
+    case VT_I4:
+        *out = v.lVal;
+        return true;
+    case VT_UI2:
+        *out = v.uiVal;
+        return true;
+    case VT_UI4:
+        *out = (int) v.ulVal;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool ASCOM_GetGain(IDispatch *cam, DISPID dispid_gain, int *gain, EXCEPINFO *excep)
+{
+    // returns true on error, false if OK
+    DISPPARAMS dispParms;
+    dispParms.cArgs = 0;
+    dispParms.rgvarg = nullptr;
+    dispParms.cNamedArgs = 0;
+    dispParms.rgdispidNamedArgs = nullptr;
+
+    Variant vRes;
+    HRESULT hr;
+
+    if (FAILED(hr = cam->Invoke(dispid_gain, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET, &dispParms, &vRes, excep,
+                                nullptr)))
+    {
+        LogExcep(hr, "invoke get gain", *excep);
+        return true;
+    }
+
+    if (!VariantToInt(vRes, gain))
+    {
+        Debug.Write(wxString::Format("ASCOM camera: unexpected Gain VARIANT type %u\n", (unsigned int) vRes.vt));
+        return true;
+    }
+
+    return false;
+}
+
+static bool ASCOM_SetGain(IDispatch *cam, DISPID dispid_gain, int gain, EXCEPINFO *excep)
+{
+    // returns true on error, false if OK
+    VARIANTARG rgvarg[1];
+    if (gain >= SHRT_MIN && gain <= SHRT_MAX)
+    {
+        rgvarg[0].vt = VT_I2;
+        rgvarg[0].iVal = (short) gain;
+    }
+    else
+    {
+        rgvarg[0].vt = VT_I4;
+        rgvarg[0].lVal = (long) gain;
+    }
+
+    DISPID dispidNamed = DISPID_PROPERTYPUT;
+    DISPPARAMS dispParms;
+    dispParms.cArgs = 1;
+    dispParms.rgvarg = rgvarg;
+    dispParms.cNamedArgs = 1; // PropPut kludge
+    dispParms.rgdispidNamedArgs = &dispidNamed;
+
+    Variant vRes;
+    HRESULT hr;
+
+    if (FAILED(hr = cam->Invoke(dispid_gain, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &dispParms, &vRes, excep,
+                                nullptr)))
+    {
+        if (hr == DISP_E_TYPEMISMATCH && rgvarg[0].vt == VT_I2)
+        {
+            rgvarg[0].vt = VT_I4;
+            rgvarg[0].lVal = (long) gain;
+            hr = cam->Invoke(dispid_gain, IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUT, &dispParms, &vRes, excep,
+                             nullptr);
+        }
+        if (FAILED(hr))
+        {
+            LogExcep(hr, "invoke set gain", *excep);
+            return true;
+        }
+    }
+
+    return false;
 }
 
 static bool ASCOM_SetBin(IDispatch *cam, int binning, EXCEPINFO *excep)
@@ -428,15 +532,45 @@ CameraASCOM::CameraASCOM(const wxString& choice)
     Connected = false;
     Name = choice;
     m_hasGuideOutput = false;
-    HasGainControl = false;
+    HasGainControl = true; // workaround: ok to set to false later, but brain dialog will crash if we start false then change to
+                           // true later when the camera is connected
     HasSubframes = true;
     PropertyDialogType = PROPDLG_WHEN_DISCONNECTED;
     Color = false;
     DriverVersion = 1;
     m_bitsPerPixel = 0;
+    m_dispidGain = DISPID_UNKNOWN;
+    m_minGain = 0;
+    m_maxGain = 0;
+    m_defaultGainPct = GuideCamera::GetDefaultCameraGain();
+    m_curGain = -1;
+    m_appliedGainPct = -1;
+    m_setupDialogOpened = false;
 }
 
 CameraASCOM::~CameraASCOM() { }
+
+int CameraASCOM::GainPct(int val) const
+{
+    if (m_maxGain <= m_minGain)
+        return 0;
+    int range = m_maxGain - m_minGain;
+    int pct = ((val - m_minGain) * 100 + range / 2) / range;
+    return wxClip(pct, 0, 100);
+}
+
+int CameraASCOM::CamGain(int pct) const
+{
+    if (m_maxGain <= m_minGain)
+        return m_minGain;
+    int clamped = wxClip(pct, 0, 100);
+    return m_minGain + (clamped * (m_maxGain - m_minGain) + 50) / 100;
+}
+
+int CameraASCOM::GetDefaultCameraGain()
+{
+    return m_defaultGainPct;
+}
 
 wxByte CameraASCOM::BitsPerPixel()
 {
@@ -770,6 +904,92 @@ bool CameraASCOM::Connect(const wxString& camId)
     if (!GetDispid(&dispid_setccdtemperature, driver, L"SetCCDTemperature", &err))
         return CamConnectFailed(err);
 
+    // Probe ASCOM ICameraV2/V3 Gain support (numeric GainMin..GainMax or indexed Gains list)
+    HasGainControl = false;
+    m_dispidGain = DISPID_UNKNOWN;
+    m_minGain = 0;
+    m_maxGain = 0;
+    m_curGain = -1;
+    m_appliedGainPct = -1;
+    m_defaultGainPct = GuideCamera::GetDefaultCameraGain();
+
+    if (DriverVersion >= 2 && driver.GetDispatchId(&m_dispidGain, L"Gain"))
+    {
+        int minG = 0, maxG = 0, curG = 0;
+        Variant vMin, vMax, vCur;
+        bool gainSupported = false;
+
+        if (driver.GetProp(&vMin, L"GainMin") && driver.GetProp(&vMax, L"GainMax") && VariantToInt(vMin, &minG) &&
+            VariantToInt(vMax, &maxG) && maxG > minG && driver.GetProp(&vCur, m_dispidGain) && VariantToInt(vCur, &curG))
+        {
+            m_minGain = minG;
+            m_maxGain = maxG;
+            m_curGain = curG;
+            gainSupported = true;
+            Debug.Write(wxString::Format("ASCOM camera: gain range %d .. %d, current = %d (%d%%)\n", m_minGain, m_maxGain,
+                                         m_curGain, GainPct(m_curGain)));
+        }
+        else
+        {
+            Variant vGains;
+            if (driver.GetProp(&vGains, L"Gains"))
+            {
+                int count = 0;
+                if (vGains.vt == VT_DISPATCH && vGains.pdispVal)
+                {
+                    DispatchClass gains_class;
+                    DispatchObj gains_list(vGains.pdispVal, &gains_class);
+                    Variant vCnt;
+                    if (gains_list.GetProp(&vCnt, L"Count"))
+                        VariantToInt(vCnt, &count);
+                }
+                else if ((vGains.vt & VT_ARRAY) && vGains.parray)
+                {
+                    long lbound = 0, ubound = -1;
+                    if (SUCCEEDED(SafeArrayGetLBound(vGains.parray, 1, &lbound)) &&
+                        SUCCEEDED(SafeArrayGetUBound(vGains.parray, 1, &ubound)))
+                    {
+                        count = (int) (ubound - lbound + 1);
+                    }
+                    VariantClear(&vGains);
+                }
+                else
+                {
+                    VariantClear(&vGains);
+                }
+
+                if (count > 1 && driver.GetProp(&vCur, m_dispidGain) && VariantToInt(vCur, &curG))
+                {
+                    m_minGain = 0;
+                    m_maxGain = count - 1;
+                    m_curGain = curG;
+                    gainSupported = true;
+                    Debug.Write(wxString::Format("ASCOM camera: indexed gains 0 .. %d (count=%d), current = %d (%d%%)\n",
+                                                 m_maxGain, count, m_curGain, GainPct(m_curGain)));
+                }
+            }
+        }
+
+        if (gainSupported)
+        {
+            HasGainControl = true;
+            int curPct = GainPct(m_curGain);
+            m_defaultGainPct = curPct;
+            if (m_setupDialogOpened)
+            {
+                SetCameraGain(curPct);
+                m_appliedGainPct = GuideCameraGain;
+                Debug.Write(wxString::Format("ASCOM camera: synced PHD2 gain to %d%% from SetupDialog (driver gain = %d)\n",
+                                             GuideCameraGain, m_curGain));
+            }
+        }
+        else
+        {
+            Debug.Write("ASCOM camera: Gain control not supported by driver\n");
+        }
+    }
+    m_setupDialogOpened = false;
+
     // Program some defaults -- full size and binning
     ExcepInfo excep;
     if (ASCOM_SetBin(driver.IDisp(), Binning, &excep))
@@ -813,6 +1033,8 @@ bool CameraASCOM::Disconnect()
     m_gitEntry.Unregister();
 
     Connected = false;
+    m_curGain = -1;
+    m_appliedGainPct = -1;
     return false;
 }
 
@@ -952,6 +1174,10 @@ void CameraASCOM::ShowPropertyDialog()
         {
             pFrame->Alert(ExcepMsg(camera.Excep()));
         }
+        else
+        {
+            m_setupDialogOpened = true;
+        }
     }
 }
 
@@ -1043,6 +1269,28 @@ bool CameraASCOM::Capture(int duration, usImage& img, int options, const wxRect&
     {
         ASCOM_SetROI(cam.IDisp(), roi, &excep);
         m_roi = roi;
+    }
+
+    if (HasGainControl && m_dispidGain != DISPID_UNKNOWN && GuideCameraGain != m_appliedGainPct)
+    {
+        int new_gain = CamGain(GuideCameraGain);
+        int cur_gain = m_curGain;
+        ExcepInfo gainExcep;
+        if (ASCOM_GetGain(cam.IDisp(), m_dispidGain, &cur_gain, &gainExcep) || cur_gain != new_gain)
+        {
+            Debug.Write(wxString::Format("ASCOM camera: set gain %d%% (%d)\n", GuideCameraGain, new_gain));
+            ExcepInfo setExcep;
+            if (!ASCOM_SetGain(cam.IDisp(), m_dispidGain, new_gain, &setExcep))
+            {
+                m_curGain = new_gain;
+            }
+            m_appliedGainPct = GuideCameraGain;
+        }
+        else
+        {
+            m_curGain = cur_gain;
+            m_appliedGainPct = GuideCameraGain;
+        }
     }
 
     bool takeDark = HasShutter && ShutterClosed;

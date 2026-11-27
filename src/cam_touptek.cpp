@@ -48,25 +48,43 @@
 
 struct ToupCam
 {
+    enum HwBinMode
+    {
+        HWBIN_NONE = 0,
+        HWBIN_API = 1,
+        HWBIN_ESIZE = 2,
+    };
+
     HToupCam m_h;
     void *m_buffer;
     void *m_tmpbuf;
     wxByte m_bpp; // bits per pixel: 8 or 16
     bool m_isColor;
     bool m_hasGuideOutput;
+    bool m_hasBinSkip;
     double m_devicePixelSize;
     int m_minGain;
     int m_maxGain;
     int m_defaultGainPct;
     wxSize m_maxSize;
+    wxSize m_curSize;
     wxRect m_roi;
     wxByte m_curBin;
+    wxByte m_maxBinning;
+    HwBinMode m_hwBinMode;
+    unsigned int m_bin2ResIdx;
+    wxString m_binMethod;
     bool m_started;
     unsigned int m_captureResult;
     wxMutex m_lock;
     wxCondition m_cond;
 
-    ToupCam() : m_h(nullptr), m_buffer(nullptr), m_tmpbuf(nullptr), m_started(false), m_cond(m_lock) { }
+    ToupCam()
+        : m_h(nullptr), m_buffer(nullptr), m_tmpbuf(nullptr), m_bpp(16), m_isColor(false), m_hasGuideOutput(false),
+          m_hasBinSkip(false), m_devicePixelSize(3.75), m_minGain(0), m_maxGain(0), m_defaultGainPct(0), m_curBin(1),
+          m_maxBinning(4), m_hwBinMode(HWBIN_NONE), m_bin2ResIdx(0), m_started(false), m_captureResult(0), m_cond(m_lock)
+    {
+    }
 
     ~ToupCam()
     {
@@ -146,12 +164,32 @@ struct ToupCam
         return false;
     }
 
+    bool UseHardwareBinning() const { return m_hwBinMode != HWBIN_NONE; }
+
+    bool UseCpuSoftwareBinning() const { return !UseHardwareBinning() && m_isColor; }
+
+    static unsigned int DigitalBinningVal(unsigned int binning)
+    {
+        switch (binning)
+        {
+        default:
+        case 1:
+            return 1;
+        case 2:
+            return 0x82;
+        case 3:
+            return 0x83;
+        case 4:
+            return 0x84;
+        }
+    }
+
     bool PullImage(void *buf, wxSize *sz)
     {
-        if (m_curBin == 1 || !SoftwareBinning())
+        if (m_curBin == 1 || !UseCpuSoftwareBinning())
             return _PullImage(buf, sz);
 
-        // software binning
+        // PHD2 default CPU software binning fallback for color sensors without hardware binning
         if (!_PullImage(m_tmpbuf, sz))
             return false;
         if (m_bpp == 8)
@@ -168,7 +206,7 @@ struct ToupCam
         HRESULT hr;
         if (SUCCEEDED(hr = Toupcam_get_Option(m_h, option, val)))
             return true;
-        Debug.Write(wxString::Format("TOUPTEK: gut_Option(%u) failed with status 0x%x\n", option, hr));
+        Debug.Write(wxString::Format("TOUPTEK: get_Option(%u) failed with status 0x%x\n", option, hr));
         return false;
     }
 
@@ -181,31 +219,168 @@ struct ToupCam
         return false;
     }
 
-    static unsigned int ToupcamBinning(unsigned int binning)
+    void DetectHwBinning(unsigned long long modelFlag)
     {
-        switch (binning)
+        m_hwBinMode = HWBIN_NONE;
+        m_maxBinning = 1;
+        m_bin2ResIdx = 0;
+        m_binMethod.clear();
+        m_hasBinSkip = (modelFlag & TOUPCAM_FLAG_BINSKIP_SUPPORTED) != 0;
+
+        // 1) Prefer explicit Hardware Binning API if implemented by the camera
+        int binNum = Toupcam_get_BinningNumber(m_h);
+        if (binNum > 0)
         {
-        default:
-        case 1:
-            return 1;
-        case 2:
-            return 0x82;
-        case 3:
-            return 0x83;
-        case 4:
-            return 0x84;
+            bool has2x2 = false;
+            for (unsigned int i = 0; i < static_cast<unsigned int>(binNum); ++i)
+            {
+                const char *val = nullptr;
+                if (SUCCEEDED(Toupcam_get_BinningValue(m_h, i, &val)) && val && strcmp(val, "2x2") == 0)
+                {
+                    has2x2 = true;
+                    break;
+                }
+            }
+            if (has2x2)
+            {
+                wxString firstNonSkip;
+                for (unsigned int i = 0; ; ++i)
+                {
+                    const char *meth = nullptr;
+                    if (FAILED(Toupcam_get_BinningMethod(m_h, i, &meth)) || !meth)
+                        break;
+                    if (strcmp(meth, "Average") == 0)
+                    {
+                        m_binMethod = _T("Average");
+                        break;
+                    }
+                    if (strcmp(meth, "Add") == 0 && m_binMethod.empty())
+                        m_binMethod = _T("Add");
+                    if (strcmp(meth, "Skip") != 0 && firstNonSkip.empty())
+                        firstNonSkip = wxString::FromUTF8(meth);
+                }
+                if (m_binMethod.empty())
+                    m_binMethod = firstNonSkip;
+
+                m_hwBinMode = HWBIN_API;
+                m_maxBinning = 2;
+            }
         }
+
+        // 2) Fallback to hardware resolution index (eSize + put_Mode(0) for bin)
+        if (m_hwBinMode == HWBIN_NONE)
+        {
+            int resNum = Toupcam_get_ResolutionNumber(m_h);
+            int halfW = m_maxSize.x / 2;
+            int halfH = m_maxSize.y / 2;
+            for (unsigned int i = 1; resNum > 1 && i < static_cast<unsigned int>(resNum); ++i)
+            {
+                int w = 0, h = 0;
+                if (FAILED(Toupcam_get_Resolution(m_h, i, &w, &h)) || w <= 0 || h <= 0)
+                    continue;
+                int num = 0, den = 0;
+                bool hasRatio = SUCCEEDED(Toupcam_get_ResolutionRatio(m_h, i, &num, &den));
+                bool is2x2Ratio = hasRatio && ((num == 2 && den == 1) || (num == 1 && den == 2));
+                bool isHalfSize = (w == halfW && h == halfH);
+                if (isHalfSize || (is2x2Ratio && w < m_maxSize.x && h < m_maxSize.y))
+                {
+                    m_hwBinMode = HWBIN_ESIZE;
+                    m_bin2ResIdx = i;
+                    m_maxBinning = 2;
+                    if (isHalfSize)
+                        break;
+                }
+            }
+        }
+
+        if (m_hwBinMode == HWBIN_NONE)
+        {
+            // Camera does not support hardware binning: fall back to PHD2 default software/digital binning (1..4)
+            m_maxBinning = 4;
+        }
+
+        Debug.Write(wxString::Format("TOUPTEK: hw binning mode=%d maxBinning=%u bin2ResIdx=%u binSkip=%d method=%s\n",
+                                     static_cast<int>(m_hwBinMode), static_cast<unsigned int>(m_maxBinning), m_bin2ResIdx,
+                                     m_hasBinSkip ? 1 : 0, m_binMethod));
     }
-
-    bool SoftwareBinning() const { return m_isColor; }
-
-    bool SetHwBinning(unsigned int binning) { return SetOption(TOUPCAM_OPTION_BINNING, ToupcamBinning(binning)); }
 
     bool SetBinning(unsigned int binning)
     {
-        if (!SoftwareBinning() && !SetOption(TOUPCAM_OPTION_BINNING, ToupcamBinning(binning)))
-            return false;
-        m_curBin = binning;
+        if (binning < 1)
+            binning = 1;
+        if (binning > m_maxBinning)
+            binning = m_maxBinning;
+
+        if (!UseHardwareBinning())
+        {
+            // Fallback to PHD2 default software/digital binning
+            if (!UseCpuSoftwareBinning())
+            {
+                if (!SetOption(TOUPCAM_OPTION_BINNING, DigitalBinningVal(binning)))
+                    return false;
+            }
+            else
+            {
+                Toupcam_put_Option(m_h, TOUPCAM_OPTION_BINNING, 1);
+            }
+            m_curBin = static_cast<wxByte>(binning);
+            m_curSize.Set(m_maxSize.x / binning, m_maxSize.y / binning);
+            Debug.Write(wxString::Format("TOUPTEK: fallback %s binning set to %ux%u, size=%dx%d\n",
+                                         UseCpuSoftwareBinning() ? "software" : "digital", binning, binning, m_curSize.x,
+                                         m_curSize.y));
+            return true;
+        }
+
+        StopCapture();
+        SetRoi(wxRect()); // clear ROI before changing hardware resolution
+
+        // Ensure SDK digital binning is disabled so only hardware binning is active
+        Toupcam_put_Option(m_h, TOUPCAM_OPTION_BINNING, 1);
+
+        HRESULT hr = S_OK;
+        if (m_hwBinMode == HWBIN_API)
+        {
+            const char *val = (binning == 2) ? "2x2" : "1x1";
+            wxCharBuffer methBuf = m_binMethod.ToUTF8();
+            const char *meth = m_binMethod.empty() ? nullptr : methBuf.data();
+            hr = Toupcam_put_Binning(m_h, val, meth);
+            if (FAILED(hr))
+            {
+                Debug.Write(wxString::Format("TOUPTEK: put_Binning(%s, %s) failed with status 0x%x\n", val,
+                                             meth ? meth : "(null)", hr));
+                return false;
+            }
+        }
+        else if (m_hwBinMode == HWBIN_ESIZE)
+        {
+            if (m_hasBinSkip)
+            {
+                HRESULT hrMode = Toupcam_put_Mode(m_h, 0); // bin, don't skip
+                if (FAILED(hrMode))
+                    Debug.Write(wxString::Format("TOUPTEK: put_Mode(0) failed with status 0x%x\n", hrMode));
+            }
+            unsigned int resIdx = (binning == 2) ? m_bin2ResIdx : 0;
+            hr = Toupcam_put_eSize(m_h, resIdx);
+            if (FAILED(hr))
+            {
+                Debug.Write(wxString::Format("TOUPTEK: put_eSize(%u) failed with status 0x%x\n", resIdx, hr));
+                return false;
+            }
+        }
+
+        int curW = 0, curH = 0;
+        if (SUCCEEDED(Toupcam_get_Size(m_h, &curW, &curH)) && curW > 0 && curH > 0)
+        {
+            m_curSize.Set(curW, curH);
+        }
+        else
+        {
+            m_curSize.Set(m_maxSize.x / binning, m_maxSize.y / binning);
+        }
+
+        m_curBin = static_cast<wxByte>(binning);
+        Debug.Write(wxString::Format("TOUPTEK: hardware binning set to %ux%u, size=%dx%d\n", binning, binning, m_curSize.x,
+                                     m_curSize.y));
         return true;
     }
 
@@ -219,10 +394,11 @@ struct ToupCam
         }
         else
         {
-            // Undocumented quirk: Toupcam_putRoi expects the y offset inverted, i.e.,
-            // relative to the bottom of the frame
+            // Undocumented quirk: Toupcam_put_Roi expects the y offset inverted relative to
+            // current hardware-binned height (for hardware binning) or un-binned height (for digital/software binning).
+            int refHeight = UseHardwareBinning() ? m_curSize.GetHeight() : m_maxSize.GetHeight();
             x = roi.GetLeft();
-            y = m_maxSize.GetHeight() - (roi.GetTop() + roi.GetHeight());
+            y = refHeight - (roi.GetTop() + roi.GetHeight());
             w = roi.GetWidth();
             h = roi.GetHeight();
         }
@@ -278,7 +454,7 @@ CameraToupTek::CameraToupTek()
     HasGainControl = true; // workaround: ok to set to false later, but brain dialog will crash if we start false then change to
                            // true later when the camera is connected
     m_cam.m_defaultGainPct = GuideCamera::GetDefaultCameraGain();
-    int value = pConfig->Profile.GetInt("/camera/ToupTek/bpp", 8);
+    int value = pConfig->Profile.GetInt("/camera/ToupTek/bpp", 16);
     m_cam.m_bpp = value == 8 ? 8 : 16;
     MaxBinning = 4;
 }
@@ -360,38 +536,31 @@ bool CameraToupTek::Connect(const wxString& camIdArg)
     Debug.Write(wxString::Format("TOUPTEK: isColor = %d, hasCooler = %d, hasST4 = %d\n", m_cam.m_isColor, HasCooler,
                                  m_cam.m_hasGuideOutput));
 
-    if (FAILED(Toupcam_get_Resolution(m_cam.m_h, 0, &m_cam.m_maxSize.x, &m_cam.m_maxSize.y)))
+    if (FAILED(hr = Toupcam_get_Resolution(m_cam.m_h, 0, &m_cam.m_maxSize.x, &m_cam.m_maxSize.y)))
     {
         Debug.Write(wxString::Format("TOUPTEK: Toupcam_get_Resolution failed with status 0x%x\n", hr));
         Disconnect();
         return CamConnectFailed(_("Failed to get camera resolution for ToupTek camera."));
     }
+    m_cam.m_curSize = m_cam.m_maxSize;
 
-    if (m_cam.SoftwareBinning())
+    m_cam.DetectHwBinning(info->model->flag);
+    MaxBinning = m_cam.m_maxBinning;
+    if (Binning > MaxBinning)
+        Binning = MaxBinning;
+
+    if (!m_cam.SetBinning(Binning))
     {
-        if (!m_cam.SetHwBinning(1))
+        Binning = 1;
+        if (!m_cam.SetBinning(Binning))
         {
             Disconnect();
             return CamConnectFailed(_("Failed to initialize camera binning."));
         }
-        m_cam.SetBinning(Binning);
-    }
-    else
-    {
-        // hardware binning
-        if (!m_cam.SetBinning(Binning))
-        {
-            Binning = 1;
-            if (!m_cam.SetBinning(Binning))
-            {
-                Disconnect();
-                return CamConnectFailed(_("Failed to initialize camera binning."));
-            }
-        }
     }
 
-    FrameSize.x = m_cam.m_maxSize.x / Binning;
-    FrameSize.y = m_cam.m_maxSize.y / Binning;
+    Binning = m_cam.m_curBin;
+    FrameSize = m_cam.m_curSize;
 
     size_t buffer_size = m_cam.m_maxSize.x * m_cam.m_maxSize.y;
     if (m_cam.m_bpp != 8)
@@ -400,11 +569,8 @@ bool CameraToupTek::Connect(const wxString& camIdArg)
     ::free(m_cam.m_buffer);
     m_cam.m_buffer = ::malloc(buffer_size);
 
-    if (m_cam.SoftwareBinning())
-    {
-        ::free(m_cam.m_tmpbuf);
-        m_cam.m_tmpbuf = ::malloc(buffer_size);
-    }
+    ::free(m_cam.m_tmpbuf);
+    m_cam.m_tmpbuf = m_cam.UseCpuSoftwareBinning() ? ::malloc(buffer_size) : nullptr;
 
     float xSize, ySize;
     m_cam.m_devicePixelSize = 3.75;
@@ -509,6 +675,8 @@ bool CameraToupTek::Disconnect()
 
     ::free(m_cam.m_buffer);
     m_cam.m_buffer = nullptr;
+    ::free(m_cam.m_tmpbuf);
+    m_cam.m_tmpbuf = nullptr;
 
     return false;
 }
@@ -527,12 +695,12 @@ bool CameraToupTek::Capture(int duration, usImage& img, int options, const wxRec
 {
     bool useSubframe = UseSubframes && !subframe.IsEmpty();
 
-    if (Binning != m_cam.m_curBin)
+    wxByte targetBin = wxMin(Binning > 0 ? Binning : static_cast<wxByte>(1), m_cam.m_maxBinning);
+    if (targetBin != m_cam.m_curBin)
     {
-        if (m_cam.SetBinning(Binning))
+        if (m_cam.SetBinning(targetBin))
         {
-            FrameSize.x = m_cam.m_maxSize.x / Binning;
-            FrameSize.y = m_cam.m_maxSize.y / Binning;
+            FrameSize = m_cam.m_curSize;
             useSubframe = false; // subframe pos is now invalid
         }
     }
@@ -544,24 +712,58 @@ bool CameraToupTek::Capture(int duration, usImage& img, int options, const wxRec
     }
 
     unsigned int const binning = m_cam.m_curBin;
-
-    wxRect roi; // un-binned coordinates
+    bool const hwBin = m_cam.UseHardwareBinning();
+    wxRect roi;
 
     if (useSubframe)
     {
-        // ROI x and y offsets must be even
-        // ROI width and height must be even and >= 16
-
-        roi.SetLeft(round_down(subframe.GetLeft() * binning, 16));
-        roi.SetRight(round_up((subframe.GetRight() + 1) * binning, 16) - 1);
-        roi.SetTop(round_down(subframe.GetTop() * binning, 16));
-        roi.SetBottom(round_up((subframe.GetBottom() + 1) * binning, 16) - 1);
+        // ROI x and y offsets must be even; width and height must be even and >= 16.
+        // Under hardware binning, put_Roi coordinates are relative to m_curSize (scale=1);
+        // under digital/software binning, put_Roi coordinates are relative to m_maxSize (scale=binning).
+        unsigned int const scale = hwBin ? 1U : binning;
+        const wxSize& refSize = hwBin ? m_cam.m_curSize : m_cam.m_maxSize;
+        int maxW = round_down(refSize.GetWidth(), 2);
+        int maxH = round_down(refSize.GetHeight(), 2);
+        int reqLeft = subframe.GetLeft() * scale;
+        int reqTop = subframe.GetTop() * scale;
+        int reqRight = (subframe.GetRight() + 1) * scale;
+        int reqBottom = (subframe.GetBottom() + 1) * scale;
+        int left = round_down(reqLeft, 16);
+        int top = round_down(reqTop, 16);
+        int rightEdge = wxMin(round_up(reqRight, 16), maxW);
+        int bottomEdge = wxMin(round_up(reqBottom, 16), maxH);
+        int w = rightEdge - left;
+        int h = bottomEdge - top;
+        if (w < 16)
+        {
+            left = wxMax(0, rightEdge - 16);
+            w = rightEdge - left;
+        }
+        if (h < 16)
+        {
+            top = wxMax(0, bottomEdge - 16);
+            h = bottomEdge - top;
+        }
+        if (left >= 0 && top >= 0 && w >= 16 && h >= 16 && left <= reqLeft && top <= reqTop && left + w >= reqRight &&
+            top + h >= reqBottom)
+        {
+            roi = wxRect(left, top, w, h);
+        }
+        else
+        {
+            useSubframe = false;
+        }
     }
 
     if (roi != m_cam.m_roi)
     {
         m_cam.StopCapture();
-        m_cam.SetRoi(roi);
+        if (!m_cam.SetRoi(roi))
+        {
+            useSubframe = false;
+            roi = wxRect();
+            m_cam.SetRoi(roi);
+        }
     }
 
     unsigned int new_exp = duration * 1000U;
@@ -664,8 +866,8 @@ bool CameraToupTek::Capture(int duration, usImage& img, int options, const wxRec
         img.Subframe = subframe;
         img.Clear();
 
-        int xofs = (subframe.GetLeft() * binning - roi.GetLeft()) / binning;
-        int yofs = (subframe.GetTop() * binning - roi.GetTop()) / binning;
+        int xofs = hwBin ? (subframe.GetLeft() - roi.GetLeft()) : (subframe.GetLeft() * binning - roi.GetLeft()) / binning;
+        int yofs = hwBin ? (subframe.GetTop() - roi.GetTop()) : (subframe.GetTop() * binning - roi.GetTop()) / binning;
 
         int dxr = sz.x - subframe.width - xofs;
         if (m_cam.m_bpp == 8)
@@ -699,7 +901,7 @@ bool CameraToupTek::Capture(int duration, usImage& img, int options, const wxRec
     {
         if (m_cam.m_bpp == 8)
         {
-            const char *src = static_cast<char *>(m_cam.m_buffer);
+            const unsigned char *src = static_cast<unsigned char *>(m_cam.m_buffer);
             for (unsigned int i = 0; i < img.NPixels; i++)
                 img.ImageData[i] = *src++;
         }
@@ -822,8 +1024,23 @@ void CameraToupTek::ShowPropertyDialog()
         dlg.m_bpp16->SetValue(true);
     if (dlg.ShowModal() == wxID_OK)
     {
-        m_cam.m_bpp = dlg.m_bpp8->GetValue() ? 8 : 16;
+        wxByte newBpp = dlg.m_bpp8->GetValue() ? 8 : 16;
+        m_cam.m_bpp = newBpp;
         pConfig->Profile.SetInt("/camera/ToupTek/bpp", m_cam.m_bpp);
+        if (IsSaturationByADU())
+        {
+            unsigned short curSat = GetSaturationADU();
+            if (newBpp == 8 && curSat > 255)
+            {
+                Debug.Write(wxString::Format("TOUPTEK: adjusting SaturationADU from %u to 255 for 8-bit mode\n", curSat));
+                SetSaturationByADU(true, 255);
+            }
+            else if (newBpp == 16 && curSat > 0 && curSat <= 255)
+            {
+                Debug.Write(wxString::Format("TOUPTEK: adjusting SaturationADU from %u to 65535 for 16-bit mode\n", curSat));
+                SetSaturationByADU(true, 65535);
+            }
+        }
     }
 }
 

@@ -708,6 +708,22 @@ if(WIN32)
    list(APPEND PHD_COPY_EXTERNAL_ALL ${PHD_PROJECT_ROOT_DIR}/cameras/toupcam/win/${WINDOWS_ARCH}/toupcam.dll)
   endif()
 
+  # Svbony (svbonycam) cameras
+  find_library(svbonycam
+               NAMES svbonycam
+               PATHS ${PHD_PROJECT_ROOT_DIR}/cameras/svbonycam/win/${WINDOWS_ARCH})
+  if(NOT svbonycam)
+    if(WINDOWS_ARCH STREQUAL "x86")
+      message(FATAL_ERROR "Cannot find the svbonycam SDK")
+    endif()
+  endif()
+  if(svbonycam)
+   add_definitions(-DHAVE_SVBONYCAM_CAMERA=1)
+   include_directories(${PHD_PROJECT_ROOT_DIR}/cameras/svbonycam/include)
+   list(APPEND PHD_LINK_EXTERNAL ${PHD_PROJECT_ROOT_DIR}/cameras/svbonycam/win/${WINDOWS_ARCH}/svbonycam.lib)
+   list(APPEND PHD_COPY_EXTERNAL_ALL ${PHD_PROJECT_ROOT_DIR}/cameras/svbonycam/win/${WINDOWS_ARCH}/svbonycam.dll)
+  endif()
+
   # QHY cameras
   find_library(qhylib
                NAMES qhyccd
@@ -1019,6 +1035,17 @@ if(APPLE)
   add_definitions(-DHAVE_TOUPTEK_CAMERA=1)
   list(APPEND phd2_OSX_FRAMEWORKS ${toupcam})
 
+  find_library( svbonycam
+                NAMES svbonycam
+                PATHS ${PHD_PROJECT_ROOT_DIR}/cameras/svbonycam/mac)
+  if(NOT svbonycam)
+    message(FATAL_ERROR "Cannot find the svbonycam drivers")
+  endif()
+  include_directories(${PHD_PROJECT_ROOT_DIR}/cameras/svbonycam/include)
+  list(APPEND PHD_LINK_EXTERNAL ${svbonycam})
+  add_definitions(-DHAVE_SVBONYCAM_CAMERA=1)
+  list(APPEND phd2_OSX_FRAMEWORKS ${svbonycam})
+
   find_library( ogmacam
                 NAMES ogmacam
                 PATHS ${ogmacamsdk_SOURCE_DIR}/mac/x64+x86)
@@ -1138,6 +1165,20 @@ if(UNIX AND NOT APPLE)
       add_definitions(-DHAVE_TOUPTEK_CAMERA=1)
       list(APPEND PHD_LINK_EXTERNAL ${toupcam})
       list(APPEND PHD_INSTALL_LIBS ${toupcam})
+
+      find_library(svbonycam
+             NAMES svbonycam
+             NO_DEFAULT_PATHS
+             NO_CMAKE_SYSTEM_PATH
+             PATHS ${PHD_PROJECT_ROOT_DIR}/cameras/svbonycam/linux/${toupcam_arch})
+      if(NOT svbonycam)
+        message(FATAL_ERROR "Cannot find the svbonycam drivers")
+      endif()
+      message(STATUS "Found svbonycam lib ${svbonycam}")
+      include_directories(${PHD_PROJECT_ROOT_DIR}/cameras/svbonycam/include)
+      add_definitions(-DHAVE_SVBONYCAM_CAMERA=1)
+      list(APPEND PHD_LINK_EXTERNAL ${svbonycam})
+      list(APPEND PHD_INSTALL_LIBS ${svbonycam})
 
       find_library(ogmacam
              NAMES ogmacam
