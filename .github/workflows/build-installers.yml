@@ -22,9 +22,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Cache wxWidgets 3.0.5 (Win32 static)
+      - name: Restore wxWidgets 3.0.5 cache
         id: cache-wx
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: C:\wxWidgets-3.0.5
           key: wxwidgets-3.0.5-win32-msvc2022-v1
@@ -42,8 +42,16 @@ jobs:
           nmake -f makefile.vc BUILD=release SHARED=0 UNICODE=1 RUNTIME_LIBS=dynamic USE_STC=0 USE_WEBVIEW=0 USE_MEDIA=0 USE_RIBBON=0 USE_RICHTEXT=0 USE_QA=0 USE_OPENGL=0 CXXFLAGS="/MP /D_CRT_SECURE_NO_WARNINGS"
           nmake -f makefile.vc BUILD=debug SHARED=0 UNICODE=1 RUNTIME_LIBS=dynamic USE_STC=0 USE_WEBVIEW=0 USE_MEDIA=0 USE_RIBBON=0 USE_RICHTEXT=0 USE_QA=0 USE_OPENGL=0 CXXFLAGS="/MP /D_CRT_SECURE_NO_WARNINGS"
 
-      - name: Cache vcpkg binary archives
-        uses: actions/cache@v4
+      - name: Save wxWidgets 3.0.5 cache
+        if: steps.cache-wx.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\wxWidgets-3.0.5
+          key: wxwidgets-3.0.5-win32-msvc2022-v1
+
+      - name: Restore vcpkg binary cache
+        id: cache-vcpkg
+        uses: actions/cache/restore@v4
         with:
           path: C:\vcpkg-archives
           key: vcpkg-win32-2025.12.12-v1
@@ -59,6 +67,13 @@ jobs:
         run: |
           cmake -S . -B tmp -G "Visual Studio 17 2022" -A Win32 -Wno-dev
 
+      - name: Save vcpkg binary cache
+        if: steps.cache-vcpkg.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\vcpkg-archives
+          key: vcpkg-win32-2025.12.12-v1
+
       - name: Build PHD2 (Release)
         shell: pwsh
         run: |
@@ -70,22 +85,21 @@ jobs:
           ctest --test-dir tmp -C Release --output-on-failure
 
       - name: Build Windows Installer (Inno Setup 6)
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          V=$(perl -ne '
-            /^\s*#\s*define\s+PHDVERSION[^"]+"([^"]*)/ && do { $v = $1; next };
-            /^\s*#\s*define\s+PHDSUBVER[^"]+"([^"]*)/ && do { $s = $1; print "$v$s"; exit }' src/phd.h)
-          echo "Detected PHD2 version: ${V}"
-          sed -e "s/@VERSION@/${V}/g" phd2-x86.iss.in > tmp/phd2.iss
-          sed -e "s/@VERSION@/${V}/g" README-PHD2.txt.in > tmp/README-PHD2.txt
-          INSTALLER="phd2-v${V}-installer"
-          if command -v iscc.exe >/dev/null 2>&1; then
-            iscc.exe tmp/phd2.iss "/F${INSTALLER}"
-          else
-            "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" tmp/phd2.iss "/F${INSTALLER}"
-          fi
-          ls -lh "tmp/${INSTALLER}.exe"
+          $phdH = Get-Content -Raw src/phd.h
+          $v = [regex]::Match($phdH, '#\s*define\s+PHDVERSION\s+"([^"]*)"').Groups[1].Value
+          $s = [regex]::Match($phdH, '#\s*define\s+PHDSUBVER\s+"([^"]*)"').Groups[1].Value
+          $ver = "$v$s"
+          Write-Host "Detected PHD2 version: $ver"
+          (Get-Content -Raw phd2-x86.iss.in).Replace('@VERSION@', $ver) | Set-Content -NoNewline tmp/phd2.iss
+          (Get-Content -Raw README-PHD2.txt.in).Replace('@VERSION@', $ver) | Set-Content -NoNewline tmp/README-PHD2.txt
+          $installer = "phd2-v$ver-installer"
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          $isccPath = if ($iscc) { $iscc.Source } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          & $isccPath "tmp\phd2.iss" "/F$installer"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item "tmp\$installer.exe" | Format-List FullName, Length
 
       - name: Upload Windows Installer artifact
         uses: actions/upload-artifact@v4
@@ -100,6 +114,9 @@ jobs:
     timeout-minutes: 90
     env:
       WX_PREFIX: /Users/runner/wx-install
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
     steps:
       - name: Checkout repository
@@ -107,12 +124,11 @@ jobs:
 
       - name: Install build tools and header dependencies
         run: |
-          brew update
-          brew install cmake eigen gettext autoconf automake libtool
+          brew install eigen gettext
 
-      - name: Cache static macOS dependencies (wxWidgets 3.2.8, cfitsio, libnova)
+      - name: Restore static macOS dependencies cache
         id: cache-macos-deps
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             /Users/runner/wx-install
@@ -160,6 +176,7 @@ jobs:
           curl -fSL -o cfitsio-4.5.0.tar.gz https://heasarc.gsfc.nasa.gov/FTP/software/fitsio/c/cfitsio-4.5.0.tar.gz
           tar -xzf cfitsio-4.5.0.tar.gz
           cmake -S cfitsio-4.5.0 -B cfitsio-build \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
             -DUSE_CURL=OFF \
@@ -191,6 +208,15 @@ jobs:
             make -j"${CORES}"
             make install
           fi
+
+      - name: Save static macOS dependencies cache
+        if: steps.cache-macos-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /Users/runner/wx-install
+            /Users/runner/static-deps
+          key: macos15-x86_64-wx328-cfitsio450-libnova015-v1
 
       - name: Stage static cfitsio and libnova into /usr/local
         run: |
