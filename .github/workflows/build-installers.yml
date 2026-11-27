@@ -88,9 +88,10 @@ jobs:
         shell: pwsh
         run: |
           $phdH = Get-Content -Raw src/phd.h
-          $v = [regex]::Match($phdH, '#\s*define\s+PHDVERSION\s+"([^"]*)"').Groups[1].Value
-          $s = [regex]::Match($phdH, '#\s*define\s+PHDSUBVER\s+"([^"]*)"').Groups[1].Value
+          $v = [regex]::Match($phdH, '#\s*define\s+PHDVERSION[^"]*"([^"]*)"').Groups[1].Value
+          $s = [regex]::Match($phdH, '#\s*define\s+PHDSUBVER[^"]*"([^"]*)"').Groups[1].Value
           $ver = "$v$s"
+          if ([string]::IsNullOrWhiteSpace($ver)) { throw "Failed to parse PHD2 version from src/phd.h" }
           Write-Host "Detected PHD2 version: $ver"
           (Get-Content -Raw phd2-x86.iss.in).Replace('@VERSION@', $ver) | Set-Content -NoNewline tmp/phd2.iss
           (Get-Content -Raw README-PHD2.txt.in).Replace('@VERSION@', $ver) | Set-Content -NoNewline tmp/README-PHD2.txt
@@ -124,7 +125,7 @@ jobs:
 
       - name: Install build tools and header dependencies
         run: |
-          brew install eigen gettext
+          brew install eigen@3 gettext
 
       - name: Restore static macOS dependencies cache
         id: cache-macos-deps
@@ -228,6 +229,7 @@ jobs:
       - name: Build PHD2.app and package macOS ZIP
         env:
           WXWIN: /Users/runner/wx-install
+          CMAKE_PREFIX_PATH: /usr/local/opt/eigen@3
         run: |
           set -euo pipefail
           export PATH="${WX_PREFIX}/bin:/usr/local/opt/gettext/bin:${PATH}"
