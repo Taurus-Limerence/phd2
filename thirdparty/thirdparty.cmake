@@ -543,6 +543,7 @@ else()
       -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/libindi
       -DCMAKE_CXX_FLAGS=-D_CRT_SECURE_NO_WARNINGS
       -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
+      -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}
   )
   include_directories(${indi_INSTALL_DIR}/include)
   if (WIN32)
@@ -552,7 +553,7 @@ else()
     if(APPLE)
       # MacOS must use a static libnova to avoid introducing a homebrew or macports dylib dependency
       find_library(LIBNOVA REQUIRED NAMES libnova.a PATHS /usr/local/lib)
-      list(APPEND PHD_LINK_EXTERNAL ${LIBNOVA})
+      list(APPEND PHD_LINK_EXTERNAL ${LIBNOVA} z)
     else()
       find_library(LIBNOVA REQUIRED NAMES nova)
       list(APPEND PHD_LINK_EXTERNAL ${LIBNOVA} z)
