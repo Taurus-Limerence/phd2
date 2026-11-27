@@ -840,6 +840,10 @@ elseif(UNIX)
   find_package( OpenCV REQUIRED )
 
   target_link_libraries(phd2 X11 ${OpenCV_LIBS})
+  if(NOT OPENSOURCE_ONLY AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Bundled static libASICamera2.a and libqhyccd.a both define isLeapYear(int)
+    target_link_options(phd2 PRIVATE -Wl,--allow-multiple-definition)
+  endif()
 
   set_target_properties(
     phd2
