@@ -1,4 +1,4 @@
-name: Build Windows & macOS Installers
+name: Build Windows, macOS & Linux Installers
 
 on:
   push:
@@ -216,4 +216,65 @@ jobs:
         with:
           name: phd2-macos-installer
           path: tmp/PHD2-*.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux .deb (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config gettext git \
+            libwxgtk3.2-dev libcfitsio-dev libopencv-dev \
+            libusb-1.0-0-dev libudev-dev libv4l-dev \
+            libnova-dev libcurl4-gnutls-dev libeigen3-dev \
+            libgtest-dev libx11-dev zlib1g-dev
+
+      - name: Configure CMake (Linux ${{ matrix.arch }})
+        run: |
+          cmake -S . -B build_linux \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DUSE_SYSTEM_LIBUSB=ON \
+            -DUSE_SYSTEM_GTEST=ON
+
+      - name: Build INDI client and PHD2
+        run: |
+          CORES=$(nproc)
+          cmake --build build_linux --target indi -j"${CORES}"
+          cmake --build build_linux -j"${CORES}"
+
+      - name: Run unit tests
+        run: |
+          ctest --test-dir build_linux --output-on-failure
+
+      - name: Package .deb installer
+        run: |
+          set -euo pipefail
+          cd build_linux
+          cpack -G DEB
+          ls -lh phd2_*.deb
+          dpkg-deb -I phd2_*.deb
+          dpkg-deb -c phd2_*.deb | grep -E "bin/phd2|svbonycam|toupcam"
+
+      - name: Upload Linux .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: phd2-linux-${{ matrix.arch }}-deb
+          path: build_linux/phd2_*.deb
           if-no-files-found: error

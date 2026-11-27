@@ -86,7 +86,9 @@ if(UNIX AND NOT APPLE)
   set(CPACK_GENERATOR "DEB")
   set(CPACK_DEBIAN_PACKAGE_MAINTAINER "PHD2 team https://github.com/OpenPHDGuiding/phd2")
   # get package information
-  if (CMAKE_SYSTEM_PROCESSOR MATCHES "^arm(.*)")
+  if (CMAKE_SYSTEM_PROCESSOR MATCHES "^aarch64|^arm64")
+    set(debarch "arm64")
+  elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^arm(.*)")
     set(debarch "armhf")
   else()
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -103,8 +105,8 @@ if(UNIX AND NOT APPLE)
   set(CPACK_DEBIAN_PACKAGE_VERSION "${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}.${cdate}.0${HOST_NAME}")
   # set version and arch compatible file name
   set(CPACK_PACKAGE_FILE_NAME "phd2_${CPACK_DEBIAN_PACKAGE_VERSION}_${debarch}")
-  # Ubuntu 14.04 compatible minimal dependency
-  set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6 (>= 2.17), libgcc1 (>= 1:4.1.1), libnova-0.14-0 | libnova-0.16-0, libstdc++6 (>= 4.2.1), libusb-1.0-0 (>= 2:1.0.8), libwxbase3.2-1t64 | libwxbase3.0-0 | libwxbase3.0-0v5 (>= 3.0.0), libwxgtk3.2-1t64 | libwxgtk3.0-0 | libwxgtk3.0-0v5 | libwxgtk3.0-gtk3-0v5 (>=3.0.0), libx11-6, zlib1g (>= 1:1.1.4)")
+  # Ubuntu 22.04 / 24.04 & Debian 12 compatible runtime dependencies
+  set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6 (>= 2.17), libgcc-s1 | libgcc1 (>= 1:4.1.1), libnova-0.16-0t64 | libnova-0.16-0 | libnova-0.14-0, libstdc++6 (>= 4.2.1), libusb-1.0-0 (>= 2:1.0.8), libudev1, libcfitsio10t64 | libcfitsio10 | libcfitsio9, libcurl3t64-gnutls | libcurl4t64 | libcurl3-gnutls | libcurl4, libopencv-highgui406t64 | libopencv-highgui4.5d, libopencv-videoio406t64 | libopencv-videoio4.5d, libwxbase3.2-1t64 | libwxbase3.2-1 | libwxbase3.0-0 | libwxbase3.0-0v5 (>= 3.0.0), libwxgtk3.2-1t64 | libwxgtk3.2-1 | libwxgtk3.0-0 | libwxgtk3.0-0v5 | libwxgtk3.0-gtk3-0v5 (>= 3.0.0), libx11-6, zlib1g (>= 1:1.1.4)")
   set(CPACK_DEBIAN_PACKAGE_SUGGESTS "indi-bin (>= 0.9.7)")
   set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "PHD2 auto-guiding software")
   # same section as many astronomy packages
