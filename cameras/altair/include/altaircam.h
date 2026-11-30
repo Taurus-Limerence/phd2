@@ -1,7 +1,7 @@
-﻿#ifndef __altaircam_h__
+#ifndef __altaircam_h__
 #define __altaircam_h__
 
-/* Version: 59.30004.20251116 */
+/* Version: 62.33326.20261129 */
 /*
    Platform & Architecture:
        (1) Win32:
@@ -17,6 +17,7 @@
               (d) arm64: musl libc
               (e) armhf: GLIBC 2.8 or above
               (f) armel: GLIBC 2.8 or above
+              (g) ostl: STMicroelectronics OpenSTLinux
        (5) Android: __ANDROID_API__ >= 24 (Android 7.0); built by android-ndk-r18b; see https://developer.android.com/ndk/guides/abis
               (a) arm64: arm64-v8a
               (b) arm: armeabi-v7a
@@ -43,10 +44,8 @@
         (c) Exception: hardware binning.
 */
 
-#if defined(_WIN32)
-#ifndef _INC_WINDOWS
+#if defined(_WIN32) && (!defined(_INC_WINDOWS))
 #include <windows.h>
-#endif
 #endif
 
 #ifdef __cplusplus
@@ -67,17 +66,17 @@ extern "C" {
 #pragma pack(push, 8)
 #ifdef ALTAIRCAM_EXPORTS
 #define ALTAIRCAM_API(x)    __declspec(dllexport)   x   __stdcall  /* in Windows, we use __stdcall calling convention, see https://docs.microsoft.com/en-us/cpp/cpp/stdcall */
-#define ALTAIRCAM_APIV(x)   __declspec(dllexport)   x   __cdecl
+#define ALTAIRCAM_APIC(x)   __declspec(dllexport)   x   __cdecl
 #elif !defined(ALTAIRCAM_NOIMPORTS)
 #define ALTAIRCAM_API(x)    __declspec(dllimport)   x   __stdcall
-#define ALTAIRCAM_APIV(x)   __declspec(dllimport)   x   __cdecl
+#define ALTAIRCAM_APIC(x)   __declspec(dllimport)   x   __cdecl
 #else
 #define ALTAIRCAM_API(x)    x   __stdcall
-#define ALTAIRCAM_APIV(x)   x   __cdecl
+#define ALTAIRCAM_APIC(x)   x   __cdecl
 #endif
 #else   /* Linux or macOS */
 #define ALTAIRCAM_API(x)    x
-#define ALTAIRCAM_APIV(x)   x
+#define ALTAIRCAM_APIC(x)   x
 #if (!defined(HRESULT)) && (!defined(__COREFOUNDATION_CFPLUGINCOM__)) /* CFPlugInCOM.h */
 #define HRESULT int
 #endif
@@ -112,12 +111,12 @@ extern "C" {
 #define S_FALSE             (HRESULT)(0x00000001) /* Yet another success */ /* Remark: Different from S_OK, such as internal values and user-set values have coincided, equivalent to noop */
 #define E_UNEXPECTED        (HRESULT)(0x8000ffff) /* Catastrophic failure */ /* Remark: Generally indicates that the conditions are not met, such as calling put_Option setting some options that do not support modification when the camera is running, and so on */
 #define E_NOTIMPL           (HRESULT)(0x80004001) /* Not supported or not implemented */ /* Remark: This feature is not supported on this model of camera */
-#define E_NOINTERFACE       (HRESULT)(0x80004002)
-#define E_ACCESSDENIED      (HRESULT)(0x80070005) /* Permission denied */ /* Remark: The program on Linux does not have permission to open the USB device, please enable udev rules file or run as root */
 #define E_OUTOFMEMORY       (HRESULT)(0x8007000e) /* Out of memory */
 #define E_INVALIDARG        (HRESULT)(0x80070057) /* One or more arguments are not valid */
+#define E_NOINTERFACE       (HRESULT)(0x80004002)
 #define E_POINTER           (HRESULT)(0x80004003) /* Pointer that is not valid */ /* Remark: Pointer is NULL */
 #define E_FAIL              (HRESULT)(0x80004005) /* Generic failure */
+#define E_ACCESSDENIED      (HRESULT)(0x80070005) /* Permission denied */ /* Remark: Insufficient permissions. This may be blocked by system security policies; on Linux, USB devices often require additional permission configuration, which can be resolved by setting up udev rules or running with root privileges */
 #define E_WRONG_THREAD      (HRESULT)(0x8001010e) /* Call function in the wrong thread */
 #define E_GEN_FAILURE       (HRESULT)(0x8007001f) /* Device not functioning */ /* Remark: It is generally caused by hardware errors, such as cable problems, USB port problems, poor contact, insufficient power supply, camera hardware damage, etc */
 #define E_BUSY              (HRESULT)(0x800700aa) /* The requested resource is in use */ /* Remark: The camera is already in use, such as duplicated opening/starting the camera, or being used by other application, etc */
@@ -131,7 +130,7 @@ extern "C" {
 typedef struct Altaircam_t { int unused; } *HAltaircam;
 
 #define ALTAIRCAM_MAX                       128
-                                         
+
 #define ALTAIRCAM_FLAG_CMOS                 0x00000001  /* cmos sensor */
 #define ALTAIRCAM_FLAG_CCD_PROGRESSIVE      0x00000002  /* progressive ccd sensor */
 #define ALTAIRCAM_FLAG_CCD_INTERLACED       0x00000004  /* interlaced ccd sensor */
@@ -180,7 +179,7 @@ typedef struct Altaircam_t { int unused; } *HAltaircam;
 #define ALTAIRCAM_FLAG_GIGE                 0x0000200000000000  /* 1 Gigabit GigE */
 #define ALTAIRCAM_FLAG_10GIGE               0x0000400000000000  /* 10 Gigabit GigE */
 #define ALTAIRCAM_FLAG_5GIGE                0x0000800000000000  /* 5 Gigabit GigE */
-#define ALTAIRCAM_FLAG_40GIGE               0x0001000000000000  /* 40 Gigabit GigE */
+#define ALTAIRCAM_FLAG_CAA                  0x0001000000000000  /* CAA */
 #define ALTAIRCAM_FLAG_AUTOFOCUSER          0x0002000000000000  /* astro auto focuser */
 #define ALTAIRCAM_FLAG_LIGHT_SOURCE         0x0004000000000000  /* stand alone light source */
 #define ALTAIRCAM_FLAG_CAMERALINK           0x0008000000000000  /* camera link */
@@ -193,6 +192,8 @@ typedef struct Altaircam_t { int unused; } *HAltaircam;
 #define ALTAIRCAM_FLAG_USB32                0x0400000000000000  /* USB 3.2 Gen 2 */
 #define ALTAIRCAM_FLAG_USB32_OVER_USB30     0x0800000000000000  /* USB 3.2 Gen 2 camera connected to usb3.0 port */
 #define ALTAIRCAM_FLAG_LINESCAN             0x1000000000000000  /* line scan camera */
+#define ALTAIRCAM_FLAG_25GIGE               0x2000000000000000  /* 2.5 Gigabit GigE */
+#define ALTAIRCAM_FLAG_RAW14PACK            0x4000000000000000  /* pixel format, RAW 14bits packed */
 
 #define ALTAIRCAM_EXPOGAIN_DEF              100     /* exposure gain, default value */
 #define ALTAIRCAM_EXPOGAIN_MIN              100     /* exposure gain, minimum value */
@@ -274,6 +275,26 @@ typedef struct Altaircam_t { int unused; } *HAltaircam;
 #define ALTAIRCAM_HDR_THRESHOLD_MIN         0
 #define ALTAIRCAM_HDR_THRESHOLD_MAX         4094
 #define ALTAIRCAM_CDS_MIN                   0       /* Correlated Double Sampling */
+#define ALTAIRCAM_ANTIBLOOMING_MIN          0       /* Anti Blooming */
+#define ALTAIRCAM_GVCP_RETRY_DEF            4       /* GVCP Retry */
+#define ALTAIRCAM_GVCP_RETRY_MIN            2
+#define ALTAIRCAM_GVCP_RETRY_MAX            20
+#define ALTAIRCAM_GVCP_TIMEOUT_DEF          40      /* GVCP Timeout */
+#define ALTAIRCAM_GVCP_TIMEOUT_MIN          20
+#define ALTAIRCAM_GVCP_TIMEOUT_MAX          200
+#define ALTAIRCAM_GVSP_WAIT_PERCENT_DEF     1       /* GVSP wait percent */
+#define ALTAIRCAM_GVSP_WAIT_PERCENT_MIN     0
+#define ALTAIRCAM_GVSP_WAIT_PERCENT_MAX     100
+#define ALTAIRCAM_FRONTEND_MAX              1024    /* frontend frame buffer deque length */
+#define ALTAIRCAM_FRONTEND_DEF              4
+#define ALTAIRCAM_FRONTEND_MIN              2
+#define ALTAIRCAM_BACKEND_MAX               1024    /* backend frame buffer deque length */
+#define ALTAIRCAM_BACKEND_DEF               3
+#define ALTAIRCAM_BACKEND_MIN               2
+#define ALTAIRCAM_HEAT_MIN                  0       /* Heat */
+#define ALTAIRCAM_LANE_MIN                  0       /* Lane */
+#define ALTAIRCAM_FAN_MIN                   0       /* Fan */
+#define ALTAIRCAM_CDSGAIN_MIN               0       /* CDS Gain */
 
 typedef struct {
     unsigned    width;
@@ -308,11 +329,11 @@ typedef struct {
     char                  displayname[64];    /* display name: model name or user-defined name (if any and Altaircam_EnumWithName) */
     char                  id[64];             /* unique and opaque id of a connected camera, for Altaircam_Open */
 #endif
-    const AltaircamModelV2* model;
+    const AltaircamModelV2* model;              /* Functionally equivalent to a global constant, remaining valid and unchanged throughout the lifetime of the process */
 } AltaircamDeviceV2; /* device instance for enumerating */
 
 /*
-    get the version of this dll/so/dylib, which is: 59.30004.20251116
+    get the version of this dll/so/dylib, which is: 62.33326.20261129
 */
 #if defined(_WIN32)
 ALTAIRCAM_API(const wchar_t*)   Altaircam_Version();
@@ -335,10 +356,10 @@ ALTAIRCAM_API(unsigned) Altaircam_EnumV2(AltaircamDeviceV2 arr[ALTAIRCAM_MAX]);
 
 /* use the camId of AltaircamDeviceV2, which is enumerated by Altaircam_EnumV2.
     if camId is NULL, Altaircam_Open will open the first enumerated camera.
-    For USB, GigE, CameraLink or CXP camera, the camId can also be specified as (case sensitive):
+    For USB, GigE, CameraLink or CXP camera, the camId can also be specified as (case sensitive, no spaces):
         (a) "sn:xxxxxxxxxxxx" (Use SN, such as sn:ZP250212241204105), or
         (b) "name:xxxxxx" (Use user-defined name, such as name:Camera1)
-    Moreover, for GigE camera, the camId can also be specified as (case sensitive):
+    Moreover, for GigE camera, the camId can also be specified as (case sensitive, no spaces):
         (a) "ip:xxx.xxx.xxx.xxx" (Use IP address, such as ip:192.168.1.100), or
         (b) "mac:xxxxxxxxxxxx" (Use MAC address, such as mac:d05f64ffff23)
     For the issue of opening the camera on Android, please refer to the documentation
@@ -360,6 +381,18 @@ ALTAIRCAM_API(HAltaircam) Altaircam_OpenByIndex(unsigned index);
 /* close the handle. After it is closed, never use the handle any more. */
 ALTAIRCAM_API(void)     Altaircam_Close(HAltaircam h);
 
+/* load cfg:
+     (1) nullptr or empty string, load from EEPROM (address = 0)
+     (2) eeprom=???, load from EEPROM (address = 0x???)
+     (3) path\to\file.ini, load from ini file
+     (4) path\to\file.json, load from json file
+*/
+#if defined(_WIN32)
+ALTAIRCAM_API(HRESULT)  Altaircam_Load(HAltaircam h, const wchar_t* strPara);
+#else
+ALTAIRCAM_API(HRESULT)  Altaircam_Load(HAltaircam h, const char* strPara);
+#endif
+
 #define ALTAIRCAM_EVENT_EXPOSURE          0x0001    /* exposure time or gain changed */
 #define ALTAIRCAM_EVENT_TEMPTINT          0x0002    /* white balance changed, Temp/Tint mode */
 #define ALTAIRCAM_EVENT_IMAGE             0x0004    /* live image arrived, use Altaircam_PullImageXXXX to get this image */
@@ -374,6 +407,8 @@ ALTAIRCAM_API(void)     Altaircam_Close(HAltaircam h);
 #define ALTAIRCAM_EVENT_AUTOEXPO_CONV     0x000d    /* auto exposure convergence */
 #define ALTAIRCAM_EVENT_AUTOEXPO_CONVFAIL 0x000e    /* auto exposure once mode convergence failed */
 #define ALTAIRCAM_EVENT_FPNC              0x000f    /* fix pattern noise correction status changed */
+#define ALTAIRCAM_EVENT_FRONT_OVERFLOW    0x0010    /* front buffer overflow */
+#define ALTAIRCAM_EVENT_BACK_OVERFLOW     0x0011    /* back buffer overflow */
 #define ALTAIRCAM_EVENT_ERROR             0x0080    /* generic error */
 #define ALTAIRCAM_EVENT_DISCONNECTED      0x0081    /* camera disconnected */
 #define ALTAIRCAM_EVENT_NOFRAMETIMEOUT    0x0082    /* no frame timeout error */
@@ -384,10 +419,11 @@ ALTAIRCAM_API(void)     Altaircam_Close(HAltaircam h);
 #define ALTAIRCAM_EVENT_TRIGGER_ALLOW     0x4002    /* hardware event: next trigger allow */
 #define ALTAIRCAM_EVENT_HEARTBEAT         0x4003    /* hardware event: heartbeat, can be used to monitor whether the camera is alive */
 #define ALTAIRCAM_EVENT_TRIGGER_IN        0x4004    /* hardware event: trigger in */
+#define ALTAIRCAM_EVENT_TRIGGER_FAIL      0x4005    /* hardware event: trigger fail */
 #define ALTAIRCAM_EVENT_FACTORY           0x8001    /* restore factory settings */
 
 #if defined(_WIN32)
-ALTAIRCAM_API(HRESULT)  Altaircam_StartPullModeWithWndMsg(HAltaircam h, HWND hWnd, UINT nMsg);
+ALTAIRCAM_API(HRESULT)  Altaircam_StartPullModeWithWndMsg(HAltaircam h, HWND hWnd, unsigned msgWnd);
 #endif
 
 /* Do NOT call Altaircam_Close, Altaircam_Stop in this callback context, it deadlocks. */
@@ -405,6 +441,8 @@ ALTAIRCAM_API(HRESULT)  Altaircam_StartPullModeWithCallback(HAltaircam h, PALTAI
 #define ALTAIRCAM_FRAMEINFO_FLAG_AUTOFOCUS          0x00000080 /* auto focus: uLum & uFV */
 #define ALTAIRCAM_FRAMEINFO_FLAG_COUNT              0x00000100 /* timecount, framecount, tricount */
 #define ALTAIRCAM_FRAMEINFO_FLAG_MECHANICALSHUTTER  0x00000200 /* Mechanical shutter: closed */
+#define ALTAIRCAM_FRAMEINFO_FLAG_HOB                0x00000400 /* Horizontal Optical Black */
+#define ALTAIRCAM_FRAMEINFO_FLAG_VOB                0x00000800 /* Vertical Optical Black */
 #define ALTAIRCAM_FRAMEINFO_FLAG_STILL              0x00008000 /* still image */
 #define ALTAIRCAM_FRAMEINFO_FLAG_CG                 0x00010000 /* Conversion Gain: High */
 
@@ -432,7 +470,8 @@ typedef struct {
 
 typedef struct {
     AltaircamFrameInfoV3 v3;
-    unsigned reserved; /* not used */
+    unsigned short hob; /* Horizontal Optical Black */
+    unsigned short vob; /* Vertical Optical Black */
     unsigned uLum;
     unsigned long long uFV;
     unsigned long long timecount;
@@ -440,9 +479,42 @@ typedef struct {
     AltaircamGps gps;
 } AltaircamFrameInfoV4;
 
+typedef struct {
+    unsigned id;                    /* 0 is reserved as an invalid id */
+    unsigned char pixelFormat;      /* ALTAIRCAM_PIXELFORMAT_xxxx */
+    unsigned char ergb;             /* see ALTAIRCAM_OPTION_RGB */
+    unsigned char snapR;            /* see Altaircam_SnapR */
+    unsigned char infoVer;          /* AltaircamFrameInfo version >= 4 */
+    unsigned reserved;
+    unsigned strideRaw;             /* stride of RAW, 0 means = image width (no padding) */
+    AltaircamFrameInfoV4* ptrInfo;
+    void* usrPtr;
+    void* ptrRaw;                   /* RAW, see ALTAIRCAM_OPTION_IMAGEPTRRAW */
+    unsigned char* ptr8;
+    unsigned short* ptr16;
+} AltaircamImagePtr;
+
+/* Obtains a pointer to the frame buffer directly from the SDK, eliminating the need to copy frame data and thus improving performance */
+/* bStill: to pull still image, set to 1, otherwise 0 */
+ALTAIRCAM_API(HRESULT)  Altaircam_PullImagePtr(HAltaircam h, int bStill, AltaircamImagePtr* ptrImage);
+
+/* After a frame buffer has been used, it must be returned to the SDK for reuse. Please note the following:
+    (a) The frame buffer must only be returned back after it is no longer in use. Any access after returning it is unsafe, as the SDK may have already reused the buffer and overwritten the memory with new data.
+    (b) If a frame buffer is not returned, the pool of available buffers will gradually decrease.
+    (c) Each frame buffer obtained via Pull (identified by its ID) may be returned only once; duplicate returns are not allowed.
+    (d) The return order does not need to match the Pull order; buffers may be returned out of order.
+    (e) Frame buffers that have not been returned remain valid after Altaircam_Stop. Frame buffers that have not been returned become invalid immediately after Altaircam_Close.
+*/
+ALTAIRCAM_API(HRESULT)  Altaircam_PushImagePtr(HAltaircam h, unsigned ptrId);
+
+/* waitMS: The timeout interval, in milliseconds. If a nonzero value is specified, the function waits until the image is ok or the interval elapses.
+            If waitMS is zero, the function does not enter a wait state if the image is not available; it always returns immediately; this is equal to Altaircam_PullImagePtr.
+*/
+ALTAIRCAM_API(HRESULT)  Altaircam_WaitImagePtr(HAltaircam h, unsigned waitMS, int bStill, AltaircamImagePtr* ptrImage);
+
 /*
-    nWaitMS: The timeout interval, in milliseconds. If a nonzero value is specified, the function waits until the image is ok or the interval elapses.
-             If nWaitMS is zero, the function does not enter a wait state if the image is not available; it always returns immediately; this is equal to Altaircam_PullImageV4.
+    waitMS: The timeout interval, in milliseconds. If a nonzero value is specified, the function waits until the image is ok or the interval elapses.
+             If waitMS is zero, the function does not enter a wait state if the image is not available; it always returns immediately; this is equal to Altaircam_PullImageV4.
     bStill: to pull still image, set to 1, otherwise 0
     bits: 24 (RGB24), 32 (RGB32), 48 (RGB48), 8 (Grey), 16 (Grey), 64 (RGB64).
           In RAW mode, this parameter is ignored.
@@ -483,9 +555,9 @@ typedef struct {
             |-----------|------------------------|-------------------------------|-----------------------|
 */
 ALTAIRCAM_API(HRESULT)  Altaircam_PullImageV4(HAltaircam h, void* pImageData, int bStill, int bits, int rowPitch, AltaircamFrameInfoV4* pInfo);
-ALTAIRCAM_API(HRESULT)  Altaircam_WaitImageV4(HAltaircam h, unsigned nWaitMS, void* pImageData, int bStill, int bits, int rowPitch, AltaircamFrameInfoV4* pInfo);
+ALTAIRCAM_API(HRESULT)  Altaircam_WaitImageV4(HAltaircam h, unsigned waitMS, void* pImageData, int bStill, int bits, int rowPitch, AltaircamFrameInfoV4* pInfo);
 ALTAIRCAM_API(HRESULT)  Altaircam_PullImageV3(HAltaircam h, void* pImageData, int bStill, int bits, int rowPitch, AltaircamFrameInfoV3* pInfo);
-ALTAIRCAM_API(HRESULT)  Altaircam_WaitImageV3(HAltaircam h, unsigned nWaitMS, void* pImageData, int bStill, int bits, int rowPitch, AltaircamFrameInfoV3* pInfo);
+ALTAIRCAM_API(HRESULT)  Altaircam_WaitImageV3(HAltaircam h, unsigned waitMS, void* pImageData, int bStill, int bits, int rowPitch, AltaircamFrameInfoV3* pInfo);
 
 typedef struct {
     unsigned            width;
@@ -529,6 +601,8 @@ ALTAIRCAM_API(HRESULT)  Altaircam_Pause(HAltaircam h, int bPause); /* 1 => pause
 ALTAIRCAM_API(HRESULT)  Altaircam_Snap(HAltaircam h, unsigned nResolutionIndex);  /* still image snap */
 ALTAIRCAM_API(HRESULT)  Altaircam_SnapN(HAltaircam h, unsigned nResolutionIndex, unsigned nNumber);  /* multiple still image snap */
 ALTAIRCAM_API(HRESULT)  Altaircam_SnapR(HAltaircam h, unsigned nResolutionIndex, unsigned nNumber);  /* multiple RAW still image snap */
+ALTAIRCAM_API(HRESULT)  Altaircam_SnapV2(HAltaircam h, unsigned nResolutionIndex, unsigned nNumber, int eRGB, void* usrPtr);
+
 /*
     soft trigger:
     nNumber:    0xffff:     trigger continuously
@@ -539,12 +613,12 @@ ALTAIRCAM_API(HRESULT)  Altaircam_Trigger(HAltaircam h, unsigned short nNumber);
 
 /*
     trigger synchronously
-    nWaitMS:    0:              by default, exposure * 102% + 4000 milliseconds
+    waitMS:     0:              by default, exposure * 102% + 4000 milliseconds
                 0xffffffff:     wait infinite
                 other:          milliseconds to wait
 */
-ALTAIRCAM_API(HRESULT)  Altaircam_TriggerSyncV4(HAltaircam h, unsigned nWaitMS, void* pImageData, int bits, int rowPitch, AltaircamFrameInfoV4* pInfo);
-ALTAIRCAM_API(HRESULT)  Altaircam_TriggerSync(HAltaircam h, unsigned nWaitMS, void* pImageData, int bits, int rowPitch, AltaircamFrameInfoV3* pInfo);
+ALTAIRCAM_API(HRESULT)  Altaircam_TriggerSyncV4(HAltaircam h, unsigned waitMS, void* pImageData, int bits, int rowPitch, AltaircamFrameInfoV4* pInfo);
+ALTAIRCAM_API(HRESULT)  Altaircam_TriggerSync(HAltaircam h, unsigned waitMS, void* pImageData, int bits, int rowPitch, AltaircamFrameInfoV3* pInfo);
 
 /*
     put_Size, put_eSize, can be used to set the video output resolution BEFORE Altaircam_StartXXXX.
@@ -635,8 +709,8 @@ typedef void (__stdcall* PIALTAIRCAM_HISTOGRAM_CALLBACKV2)(const unsigned* aHist
 /*
 * mode:
 *   0: disable auto exposure
-*   1: auto exposure continue mode
-*   2: auto exposure once mode
+*   1: auto exposure continuous mode
+*   2: auto exposure once
 */
 ALTAIRCAM_API(HRESULT)  Altaircam_get_AutoExpoEnable(HAltaircam h, int* mode);
 ALTAIRCAM_API(HRESULT)  Altaircam_put_AutoExpoEnable(HAltaircam h, int mode);
@@ -655,6 +729,7 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_MinAutoExpoTimeAGain(HAltaircam h, unsigne
 ALTAIRCAM_API(HRESULT)  Altaircam_get_ExpoTime(HAltaircam h, unsigned* Time); /* in microseconds */
 ALTAIRCAM_API(HRESULT)  Altaircam_put_ExpoTime(HAltaircam h, unsigned Time); /* in microseconds */
 ALTAIRCAM_API(HRESULT)  Altaircam_get_RealExpoTime(HAltaircam h, unsigned* Time); /* actual exposure time */
+ALTAIRCAM_API(HRESULT)  Altaircam_get_RealExpoGain(HAltaircam h, unsigned short* Gain); /* actual gain */
 ALTAIRCAM_API(HRESULT)  Altaircam_get_ExpTimeRange(HAltaircam h, unsigned* nMin, unsigned* nMax, unsigned* nDef);
 
 ALTAIRCAM_API(HRESULT)  Altaircam_get_ExpoAGain(HAltaircam h, unsigned short* Gain); /* percent, such as 300 */
@@ -743,7 +818,7 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_FanMaxSpeed(HAltaircam h); /* get the maxi
 
 ALTAIRCAM_API(HRESULT)  Altaircam_get_MaxBitDepth(HAltaircam h); /* get the max bitdepth of this camera, such as 8, 10, 12, 14, 16 */
 
-/* power supply of lighting:
+/* Light Frequency:
         0 => 60HZ AC
         1 => 50Hz AC
         2 => DC
@@ -766,13 +841,14 @@ typedef struct {
 #endif
 #endif
 
-ALTAIRCAM_API(HRESULT)  Altaircam_put_AWBAuxRect(HAltaircam h, const RECT* pAuxRect); /* auto white balance ROI */
-ALTAIRCAM_API(HRESULT)  Altaircam_get_AWBAuxRect(HAltaircam h, RECT* pAuxRect);
-ALTAIRCAM_API(HRESULT)  Altaircam_put_AEAuxRect(HAltaircam h, const RECT* pAuxRect);  /* auto exposure ROI */
-ALTAIRCAM_API(HRESULT)  Altaircam_get_AEAuxRect(HAltaircam h, RECT* pAuxRect);
+/* Minimum width & height: 4 */
+ALTAIRCAM_API(HRESULT)  Altaircam_put_AWBAuxRect(HAltaircam h, const RECT* pRect); /* auto white balance ROI */
+ALTAIRCAM_API(HRESULT)  Altaircam_get_AWBAuxRect(HAltaircam h, RECT* pRect);
+ALTAIRCAM_API(HRESULT)  Altaircam_put_AEAuxRect(HAltaircam h, const RECT* pRect);  /* auto exposure ROI */
+ALTAIRCAM_API(HRESULT)  Altaircam_get_AEAuxRect(HAltaircam h, RECT* pRect);
 
-ALTAIRCAM_API(HRESULT)  Altaircam_put_ABBAuxRect(HAltaircam h, const RECT* pAuxRect); /* auto black balance ROI */
-ALTAIRCAM_API(HRESULT)  Altaircam_get_ABBAuxRect(HAltaircam h, RECT* pAuxRect);
+ALTAIRCAM_API(HRESULT)  Altaircam_put_ABBAuxRect(HAltaircam h, const RECT* pRect); /* auto black balance ROI */
+ALTAIRCAM_API(HRESULT)  Altaircam_get_ABBAuxRect(HAltaircam h, RECT* pRect);
 
 /*
     S_FALSE:    color mode
@@ -783,13 +859,14 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_MonoMode(HAltaircam h);
 ALTAIRCAM_API(HRESULT)  Altaircam_get_StillResolutionNumber(HAltaircam h);
 ALTAIRCAM_API(HRESULT)  Altaircam_get_StillResolution(HAltaircam h, unsigned nResolutionIndex, int* pWidth, int* pHeight);
 
-/*  0: no realtime
+/*  0: Off
           stop grab frame when frame buffer deque is full, until the frames in the queue are pulled away and the queue is not full
-    1: realtime
+    1: Both
           use minimum frame buffer. When new frame arrive, drop all the pending frame regardless of whether the frame buffer is full.
           If DDR present, also limit the DDR frame buffer to only one frame.
-    2: soft realtime
-          Drop the oldest frame when the queue is full and then enqueue the new frame
+    2: Soft
+          use minimum frame buffer. When new frame arrive, drop all the pending frame regardless of whether the frame buffer is full.
+          If DDR present, the DDR frame buffer unchanged.
     default: 0
 */
 ALTAIRCAM_API(HRESULT)  Altaircam_put_RealTime(HAltaircam h, int val);
@@ -884,6 +961,14 @@ ALTAIRCAM_API(HRESULT)  Altaircam_feed_Pipe(HAltaircam h, unsigned pipeId);
 ALTAIRCAM_API(HRESULT)  Altaircam_put_Option(HAltaircam h, unsigned iOption, int iValue);
 ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int* piValue);
 
+/* Case insensitive */
+ALTAIRCAM_API(HRESULT)  Altaircam_put_Int(HAltaircam h, const char* strName, int iValue);
+ALTAIRCAM_API(HRESULT)  Altaircam_get_Int(HAltaircam h, const char* strName, int* piValue);
+ALTAIRCAM_API(HRESULT)  Altaircam_put_Str(HAltaircam h, const char* strName, const char* strValue);
+/* strValue: output buffer (128 bytes are always sufficient) */
+ALTAIRCAM_API(HRESULT)  Altaircam_get_Str(HAltaircam h, const char* strName, char strValue[]);
+ALTAIRCAM_API(HRESULT)  Altaircam_get_Enum(HAltaircam h, const char* strName, int* pNumber, int arrValue[], const char* arrString[]);
+
 /* [RW] = Read/Write; [RO] = Read Only; [WO] = Write Only */
 #define ALTAIRCAM_OPTION_NOFRAME_TIMEOUT        0x01       /* [RW] no frame timeout: 0 => disable, positive value (>= ALTAIRCAM_NOFRAME_TIMEOUT_MIN) => timeout milliseconds. default: disable */
 #define ALTAIRCAM_OPTION_THREAD_PRIORITY        0x02       /* [RW] set the priority of the internal thread which grab data from the usb device.
@@ -899,7 +984,7 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
                                                          */
 #define ALTAIRCAM_OPTION_HISTOGRAM              0x05       /* [RW] 0 = only one, 1 = continue mode */
 #define ALTAIRCAM_OPTION_BITDEPTH               0x06       /* [RW] 0 = 8 bits mode, 1 = 16 bits mode, subset of ALTAIRCAM_OPTION_PIXEL_FORMAT */
-#define ALTAIRCAM_OPTION_FAN                    0x07       /* [RW] 0 = turn off the cooling fan, [1, max] = fan speed, , set to "-1" means to use default fan speed */
+#define ALTAIRCAM_OPTION_FAN                    0x07       /* [RW] 0 = turn off the cooling fan, [1, max] = fan speed, set to "-1" means to use default fan speed */
 #define ALTAIRCAM_OPTION_TEC                    0x08       /* [RW] 0 = turn off the thermoelectric cooler, 1 = turn on the thermoelectric cooler */
 #define ALTAIRCAM_OPTION_LINEAR                 0x09       /* [RW] 0 = turn off the builtin linear tone mapping, 1 = turn on the builtin linear tone mapping, default value: 1 */
 #define ALTAIRCAM_OPTION_CURVE                  0x0a       /* [RW] 0 = turn off the builtin curve tone mapping, 1 = turn on the builtin polynomial curve tone mapping, 2 = logarithmic curve tone mapping, default value: 2 */
@@ -922,7 +1007,11 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
                                                          */
 #define ALTAIRCAM_OPTION_DEMOSAIC_VIDEO         0x13       /* [RW] demosaic method for video */
 #define ALTAIRCAM_OPTION_DEMOSAIC_STILL         0x14       /* [RW] demosaic method for still image */
-#define ALTAIRCAM_OPTION_BLACKLEVEL             0x15       /* [RW] black level */
+#define ALTAIRCAM_OPTION_BLACKLEVEL             0x15       /* [RW] the black level refers to the baseline signal value output by an image sensor under no-light (completely dark) conditions.
+                                                              In digital imaging systems, a fixed voltage offset is intentionally added to the signal to ensure that dark-region signals remain above zero, thereby preventing the loss of faint shadow details during A/D conversion.
+                                                                  (a) Prevent clipping: The sensor circuit's intrinsic noise may occasionally produce negative values. Without an offset, these negative values would be forcibly clipped to zero, resulting in the loss of shadow details.
+                                                                  (b) Preserve linearity: Raising the black level helps ensure that the sensor maintains consistent linear output behavior across the entire dynamic range.
+                                                         */
 #define ALTAIRCAM_OPTION_MULTITHREAD            0x16       /* [RW] multithread image processing */
 #define ALTAIRCAM_OPTION_BINNING                0x17       /* [RW] digital binning
                                                                 0x01: (no binning)
@@ -944,7 +1033,7 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
                                                                   0: disable
                                                                   1: enable
                                                                  -1: reset
-                                                                 (0xff000000 | n): set the average number to n, [1~255]
+                                                                 (0xff000000 | n): set the average number to n, [1, 255]
                                                              get:
                                                                   (val & 0xff): 0 => disable, 1 => enable, 2 => inited
                                                                   ((val & 0xff00) >> 8): sequence
@@ -956,13 +1045,14 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
                                                                          => one for video mode when auto exposure is enabled
                                                                          => full capacity for others
                                                                 -1: DDR can cache frames to full capacity
+                                                            default: 0
                                                          */
 #define ALTAIRCAM_OPTION_DFC                    0x1d       /* [RW] dark field correction
                                                              set:
                                                                  0: disable
                                                                  1: enable
                                                                 -1: reset
-                                                                 (0xff000000 | n): set the average number to n, [1~255]
+                                                                 (0xff000000 | n): set the average number to n, [1, 255]
                                                              get:
                                                                  (val & 0xff): 0 => disable, 1 => enable, 2 => inited
                                                                  ((val & 0xff00) >> 8): sequence
@@ -999,7 +1089,9 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
 #define ALTAIRCAM_OPTION_PRECISE_FRAMERATE      0x2d       /* [RW] precise frame rate current value in 0.1 fps. use ALTAIRCAM_OPTION_MAX_PRECISE_FRAMERATE, ALTAIRCAM_OPTION_MIN_PRECISE_FRAMERATE to get the range. if the set value is out of range, E_INVALIDARG will be returned */
 #define ALTAIRCAM_OPTION_BANDWIDTH              0x2e       /* [RW] bandwidth, [1-100]% */
 #define ALTAIRCAM_OPTION_RELOAD                 0x2f       /* [RW] reload the last frame in trigger mode */
-#define ALTAIRCAM_OPTION_CALLBACK_THREAD        0x30       /* [RW] dedicated thread for callback: 0 => disable, 1 => enable, default: 0 */
+#define ALTAIRCAM_OPTION_CALLBACK_THREAD        0x30       /* [RW] dedicated thread for callback: 0 => disable, 1 => enable
+                                                                 default: 1
+                                                         */
 #define ALTAIRCAM_OPTION_FRONTEND_DEQUE_LENGTH  0x31       /* [RW] frontend (raw) frame buffer deque length, range: [2, 1024], default: 4
                                                             All the memory will be pre-allocated when the camera starts, so, please attention to memory usage
                                                          */
@@ -1036,7 +1128,7 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
 #define ALTAIRCAM_OPTION_BACKEND_DEQUE_LENGTH   0x41       /* [RW] backend (pipelined) frame buffer deque length (Only available in pull mode), range: [2, 1024], default: 3
                                                             All the memory will be pre-allocated when the camera starts, so, please attention to memory usage
                                                          */
-#define ALTAIRCAM_OPTION_LIGHTSOURCE_MAX        0x42       /* [RO] get the light source range, [0 ~ max] */
+#define ALTAIRCAM_OPTION_LIGHTSOURCE_MAX        0x42       /* [RO] get the light source range, [0, max] */
 #define ALTAIRCAM_OPTION_LIGHTSOURCE            0x43       /* [RW] light source */
 #define ALTAIRCAM_OPTION_HEARTBEAT              0x44       /* [RW] Heartbeat interval in millisecond, range = [ALTAIRCAM_HEARTBEAT_MIN, ALTAIRCAM_HEARTBEAT_MAX], 0 = disable, default: disable */
 #define ALTAIRCAM_OPTION_FRONTEND_DEQUE_CURRENT 0x45       /* [RO] get the current number in frontend deque */
@@ -1110,34 +1202,35 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
 #define ALTAIRCAM_OPTION_MOTOR_POS              0x10000000 /* [RW] range: [1, 702] */
 #define ALTAIRCAM_OPTION_PSEUDO_COLOR_START     0x63       /* [RW] Pseudo: start color, BGR format */
 #define ALTAIRCAM_OPTION_PSEUDO_COLOR_END       0x64       /* [RW] Pseudo: end color, BGR format */
-#define ALTAIRCAM_OPTION_PSEUDO_COLOR_ENABLE    0x65       /* [RW] Pseudo: -1 => custom: use startcolor & endcolor to generate the colormap
-                                                                    0 => disable
-                                                                    1 => spot
-                                                                    2 => spring
-                                                                    3 => summer
-                                                                    4 => autumn
-                                                                    5 => winter
-                                                                    6 => bone
-                                                                    7 => jet
-                                                                    8 => rainbow
-                                                                    9 => deepgreen
-                                                                    10 => ocean
-                                                                    11 => cool
-                                                                    12 => hsv
-                                                                    13 => pink
-                                                                    14 => hot
-                                                                    15 => parula
-                                                                    16 => magma
-                                                                    17 => inferno
-                                                                    18 => plasma
-                                                                    19 => viridis
-                                                                    20 => cividis
-                                                                    21 => twilight
-                                                                    22 => twilight_shifted
-                                                                    23 => turbo
-                                                                    24 => red
-                                                                    25 => green
-                                                                    26 => blue
+#define ALTAIRCAM_OPTION_PSEUDO_COLOR_ENABLE    0x65       /* [RW] Pseudo: -1 => Custom: use startcolor & endcolor to generate the colormap
+                                                                    0 => Disable
+                                                                    1 => Spot
+                                                                    2 => Spring
+                                                                    3 => Summer
+                                                                    4 => Autumn
+                                                                    5 => Winter
+                                                                    6 => Bone
+                                                                    7 => Jet
+                                                                    8 => Rainbow
+                                                                    9 => DeepGreen
+                                                                    10 => Ocean
+                                                                    11 => Cool
+                                                                    12 => HSV
+                                                                    13 => Pink
+                                                                    14 => Hot
+                                                                    15 => Parula
+                                                                    16 => Magma
+                                                                    17 => Inferno
+                                                                    18 => Plasma
+                                                                    19 => Viridis
+                                                                    20 => Cividis
+                                                                    21 => Twilight
+                                                                    22 => TwilightShifted
+                                                                    23 => Turbo
+                                                                    24 => Red
+                                                                    25 => Green
+                                                                    26 => Blue
+                                                                    27 => Spectrum
                                                          */
 #define ALTAIRCAM_OPTION_LOW_POWERCONSUMPTION   0x66       /* [RW] Low Power Consumption: 0 => disable, 1 => enable */
 #define ALTAIRCAM_OPTION_FPNC                   0x67       /* [RW] Fix Pattern Noise Correction
@@ -1145,7 +1238,7 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
                                                                  0: disable
                                                                  1: enable
                                                                 -1: reset
-                                                                 (0xff000000 | n): set the average number to n, [1~255]
+                                                                 (0xff000000 | n): set the average number to n, [1, 255]
                                                              get:
                                                                  (val & 0xff): 0 => disable, 1 => enable, 2 => inited
                                                                  ((val & 0xff00) >> 8): sequence
@@ -1170,19 +1263,21 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
                                                                 n<0: every -n frame
                                                          */
 #define ALTAIRCAM_OPTION_TECTARGET_RANGE        0x6d       /* [RO] TEC target range: min(low 16 bits) = (short)(val & 0xffff), max(high 16 bits) = (short)((val >> 16) & 0xffff) */
-#define ALTAIRCAM_OPTION_CDS                    0x6e       /* [RW] Correlated Double Sampling: 0~max (ALTAIRCAM_OPTION_CDS_MAX) */
+#define ALTAIRCAM_OPTION_CDS                    0x6e       /* [RW] Correlated Double Sampling: 0~max (ALTAIRCAM_OPTION_CDS_MAX)
+                                                              see https://www.next.gr/tutorials/sensors-and-transducers/image-sensor-noise-reduction-techniques-tutorial#correlated-double-sampling-cds
+                                                         */
 #define ALTAIRCAM_OPTION_LOW_POWER_EXPOTIME     0x6f       /* [RW] Low Power Consumption: Enable if exposure time is greater than the set value */
 #define ALTAIRCAM_OPTION_ZERO_OFFSET            0x70       /* [RW] Sensor output offset to zero: 0 => disable, 1 => eanble; default: 0 */
-#define ALTAIRCAM_OPTION_GVCP_TIMEOUT           0x71       /* [RW] GVCP Timeout: millisecond, range = [3, 75], default: 15
+#define ALTAIRCAM_OPTION_GVCP_TIMEOUT           0x71       /* [RW] GVCP Timeout: millisecond, range = [5, 150], default: 15(wire), 30(wireless)
                                                               Unless in very special circumstances, generally no modification is required, just use the default value
                                                          */
-#define ALTAIRCAM_OPTION_GVCP_RETRY             0x72       /* [RW] GVCP Retry: range = [2, 8], default: 4
+#define ALTAIRCAM_OPTION_GVCP_RETRY             0x72       /* [RW] GVCP Retry: range = [2, 16], default: 4(wire), 8(wireless)
                                                               Unless in very special circumstances, generally no modification is required, just use the default value
                                                          */
 #define ALTAIRCAM_OPTION_GVSP_WAIT_PERCENT      0x73       /* [RW] GVSP wait percent: range = [0, 100], default = (trigger mode: 100, realtime: 0, other: 1) */
 #define ALTAIRCAM_OPTION_RESET_SEQ_TIMESTAMP    0x74       /* [WO] Reset to 0: 1 => seq; 2 => timestamp; 3 => both */
 #define ALTAIRCAM_OPTION_TRIGGER_CANCEL_MODE    0x75       /* [RW] Trigger cancel mode: 0 => no frame, 1 => output frame; default: 0 */
-#define ALTAIRCAM_OPTION_MECHANICALSHUTTER      0x76       /* [RW] Mechanical shutter: 0 => open, 1 => close; default: 0 */
+#define ALTAIRCAM_OPTION_MECHANICALSHUTTER      0x76       /* [RW] Mechanical shutter: 0 => open, 1 => close, 2 => auto; default: 0 */
 #define ALTAIRCAM_OPTION_LINE_TIME              0x77       /* [RO] Line-time of sensor in nanosecond */
 #define ALTAIRCAM_OPTION_ZERO_PADDING           0x78       /* [RW] Zero padding: 0 => high, 1 => low; default: 0 */
 #define ALTAIRCAM_OPTION_UPTIME                 0x79       /* [RO] device uptime in millisecond */
@@ -1210,9 +1305,24 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
                                                          */
 #define ALTAIRCAM_OPTION_USER_SET               0x8a       /* [RW] user set */
 #define ALTAIRCAM_OPTION_DIGITAL_GAIN           0x1001     /* [RW] digital gain */
-#define ALTAIRCAM_OPTION_ANTI_BLOOMING          0x8b       /* [RW] Anti Blooming */
-#define ALTAIRCAM_OPTION_ANTI_BLOOMING_MAX      0x8c       /* [RO} Anti Blooming */
-#define ALTAIRCAM_OPTION_CDS_MAX                0x8d       /* [RO} Correlated Double Sampling */
+#define ALTAIRCAM_OPTION_ANTI_BLOOMING          0x8b       /* [RW] Anti Blooming, maximum
+                                                              Blooming occurs when the charge in a pixel exceeds the saturation level and the charge starts to fill adjacent pixels.
+                                                              Some sensors are designed with structures built into them to limit blooming - anti-blooming structures.
+                                                              Anti-blooming structures bleed off any excess charge before they can overflow the pixel and thereby stop blooming.
+                                                              However, anti-blooming structures can reduce the effective quantum efficiency and introduce non linearity into the sensor.
+                                                              Therefore, anti-blooming sensors are not recommended for applications requiring very low light or high accuracy measurements.
+                                                         */
+#define ALTAIRCAM_OPTION_ANTI_BLOOMING_MAX      0x8c       /* [RO] Anti Blooming: maximum */
+#define ALTAIRCAM_OPTION_CDS_MAX                0x8d       /* [RO] Correlated Double Sampling */
+#define ALTAIRCAM_OPTION_SCANTYPE               0x8e       /* [RW] Scan Type: 0(areascan), 1(linescan) */
+#define ALTAIRCAM_OPTION_OPERATIONMODE          0x8f       /* [RW] TDI Operation Mode: 1(area), 2(TDI) */
+#define ALTAIRCAM_OPTION_TDITRIGGERMODE         0x90       /* [RW] TDI Trigger Mode: 1(normal), 2(both) */
+#define ALTAIRCAM_OPTION_TDISTAGE               0x91       /* [RW] TDI Trigger Stage: sensor scan stage */
+#define ALTAIRCAM_OPTION_FRAMEINTERVAL          0x92       /* [RW] Frame Interval in microseconds */
+#define ALTAIRCAM_OPTION_FRAMEINTERVAL_MIN      0x93       /* [RO] Frame Interval, minimum */
+#define ALTAIRCAM_OPTION_FRAMEINTERVAL_MAX      0x94       /* [RO] Frame Interval, maximum */
+#define ALTAIRCAM_OPTION_IMAGEPTRRAW            0x95       /* [RW] default: 0 */
+#define ALTAIRCAM_OPTION_IMAGEPTRBOTH           0x96       /* [RW] default: 0 */
 
 /* pixel format */
 #define ALTAIRCAM_PIXELFORMAT_RAW8              0x00
@@ -1235,6 +1345,7 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_Option(HAltaircam h, unsigned iOption, int
 #define ALTAIRCAM_PIXELFORMAT_HDR12HL           0x11   /* HDR, Bitdepth: 12, Conversion Gain: High + Low */
 #define ALTAIRCAM_PIXELFORMAT_HDR14HL           0x12   /* HDR, Bitdepth: 14, Conversion Gain: High + Low */
 #define ALTAIRCAM_PIXELFORMAT_RAW10PACK         0x13
+#define ALTAIRCAM_PIXELFORMAT_RAW14PACK         0x14
 
 /*
 * cmd: input
@@ -1248,9 +1359,11 @@ ALTAIRCAM_API(HRESULT)     Altaircam_get_PixelFormatSupport(HAltaircam h, char c
 * pixelFormat: ALTAIRCAM_PIXELFORMAT_XXXX
 */
 ALTAIRCAM_API(const char*) Altaircam_get_PixelFormatName(int pixelFormat);
+ALTAIRCAM_API(int)         Altaircam_get_PixelFormatBitdepth(int pixelFormat);
 
 /*
     xOffset, yOffset, xWidth, yHeight: must be even numbers
+    Minimum width & height: 8
 */
 ALTAIRCAM_API(HRESULT)  Altaircam_put_Roi(HAltaircam h, unsigned xOffset, unsigned yOffset, unsigned xWidth, unsigned yHeight);
 ALTAIRCAM_API(HRESULT)  Altaircam_get_Roi(HAltaircam h, unsigned* pxOffset, unsigned* pyOffset, unsigned* pxWidth, unsigned* pyHeight);
@@ -1307,16 +1420,16 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_BinningMethod(HAltaircam h, unsigned index
 #define ALTAIRCAM_IOCONTROLTYPE_SET_TRIGGERSOURCE            0x0e
 #define ALTAIRCAM_IOCONTROLTYPE_GET_TRIGGERDELAY             0x0f /* Trigger delay time in microseconds, range: [0, 5000000] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_TRIGGERDELAY             0x10
-#define ALTAIRCAM_IOCONTROLTYPE_GET_BURSTCOUNTER             0x11 /* Burst Counter, range: [1 ~ 65535] */
+#define ALTAIRCAM_IOCONTROLTYPE_GET_BURSTCOUNTER             0x11 /* Burst Counter, range: [1, 65535] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_BURSTCOUNTER             0x12
 #define ALTAIRCAM_IOCONTROLTYPE_GET_COUNTERSOURCE            0x13 /* 0x00 => Opto-isolated input, 0x01 => GPIO0, 0x02 => GPIO1 */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_COUNTERSOURCE            0x14
-#define ALTAIRCAM_IOCONTROLTYPE_GET_COUNTERVALUE             0x15 /* Counter Value, range: [1 ~ 65535] */
+#define ALTAIRCAM_IOCONTROLTYPE_GET_COUNTERVALUE             0x15 /* Counter Value, range: [1, 65535] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_COUNTERVALUE             0x16
 #define ALTAIRCAM_IOCONTROLTYPE_SET_RESETCOUNTER             0x18
-#define ALTAIRCAM_IOCONTROLTYPE_GET_PWM_FREQ                 0x19 /* PWM Frequency */
+#define ALTAIRCAM_IOCONTROLTYPE_GET_PWM_FREQ                 0x19 /* PWM Frequency, range: [0, 0xffffffff] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_PWM_FREQ                 0x1a
-#define ALTAIRCAM_IOCONTROLTYPE_GET_PWM_DUTYRATIO            0x1b /* PWM Duty Ratio */
+#define ALTAIRCAM_IOCONTROLTYPE_GET_PWM_DUTYRATIO            0x1b /* PWM Duty Ratio, default: 50, range: [0, 100] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_PWM_DUTYRATIO            0x1c
 #define ALTAIRCAM_IOCONTROLTYPE_GET_PWMSOURCE                0x1d /* PWM Source: 0x00 => Opto-isolated input, 0x01 => GPIO0, 0x02 => GPIO1 */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_PWMSOURCE                0x1e
@@ -1349,23 +1462,23 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_BinningMethod(HAltaircam h, unsigned index
 #define ALTAIRCAM_IOCONTROLTYPE_SET_UART_LINEMODE            0x2e
 #define ALTAIRCAM_IOCONTROLTYPE_GET_EXPO_ACTIVE_MODE         0x2f /* exposure time signal: 0 => specified line, 1 => common exposure time */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_EXPO_ACTIVE_MODE         0x30
-#define ALTAIRCAM_IOCONTROLTYPE_GET_EXPO_START_LINE          0x31 /* exposure start line, default: 0 */
+#define ALTAIRCAM_IOCONTROLTYPE_GET_EXPO_START_LINE          0x31 /* exposure start line, default: 0, range: [0, 16384] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_EXPO_START_LINE          0x32
-#define ALTAIRCAM_IOCONTROLTYPE_GET_EXPO_END_LINE            0x33 /* exposure end line, default: 0
+#define ALTAIRCAM_IOCONTROLTYPE_GET_EXPO_END_LINE            0x33 /* exposure end line, default: 0, range: [0, 16384]
                                                                    end line must be no less than start line
                                                                 */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_EXPO_END_LINE            0x34
 #define ALTAIRCAM_IOCONTROLTYPE_GET_EXEVT_ACTIVE_MODE        0x35 /* exposure event: 0 => specified line, 1 => common exposure time */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_EXEVT_ACTIVE_MODE        0x36
-#define ALTAIRCAM_IOCONTROLTYPE_GET_OUTPUTCOUNTERVALUE       0x37 /* Output Counter Value, range: [0 ~ 65535] */
+#define ALTAIRCAM_IOCONTROLTYPE_GET_OUTPUTCOUNTERVALUE       0x37 /* Output Counter Value, range: [0, 65535] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_OUTPUTCOUNTERVALUE       0x38
 #define ALTAIRCAM_IOCONTROLTYPE_SET_OUTPUT_PAUSE             0x3a /* Output pause: 1 => puase, 0 => unpause */
 #define ALTAIRCAM_IOCONTROLTYPE_GET_INPUT_STATE              0x3b /* Input state: 0 (low level) or 1 (high level) */
-#define ALTAIRCAM_IOCONTROLTYPE_GET_USER_PULSE_HIGH          0x3d /* User pulse high level time: us */
+#define ALTAIRCAM_IOCONTROLTYPE_GET_USER_PULSE_HIGH          0x3d /* User pulse high level time: us, range: [0, 0xffffffff] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_USER_PULSE_HIGH          0x3e
-#define ALTAIRCAM_IOCONTROLTYPE_GET_USER_PULSE_LOW           0x3f /* User pulse low level time: us */
+#define ALTAIRCAM_IOCONTROLTYPE_GET_USER_PULSE_LOW           0x3f /* User pulse low level time: us, range: [0, 0xffffffff] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_USER_PULSE_LOW           0x40
-#define ALTAIRCAM_IOCONTROLTYPE_GET_USER_PULSE_NUMBER        0x41 /* User pulse number: default 0 */
+#define ALTAIRCAM_IOCONTROLTYPE_GET_USER_PULSE_NUMBER        0x41 /* User pulse number: default 0, range: [0, 0xffffffff] */
 #define ALTAIRCAM_IOCONTROLTYPE_SET_USER_PULSE_NUMBER        0x42
 #define ALTAIRCAM_IOCONTROLTYPE_GET_EXTERNAL_TRIGGER_NUMBER  0x43 /* External trigger number */
 #define ALTAIRCAM_IOCONTROLTYPE_GET_DEBOUNCER_TRIGGER_NUMBER 0x45 /* Trigger signal number after debounce */
@@ -1440,6 +1553,9 @@ ALTAIRCAM_API(HRESULT)  Altaircam_CtiEnable(PALTAIRCAM_HOTPLUG funHotPlug, void*
 #else
 ALTAIRCAM_API(HRESULT)  Altaircam_CtiEnable(PALTAIRCAM_HOTPLUG funHotPlug, void* ctxHotPlug, const char* ctiPath[]);
 #endif
+
+ALTAIRCAM_API(HRESULT) Altaircam_readPtr(HAltaircam h, const char* key, int len, void* pData);
+ALTAIRCAM_API(HRESULT) Altaircam_writePtr(HAltaircam h, const char* key, int len, const void* pData);
 
 /*
  filePath:
@@ -1541,9 +1657,11 @@ ALTAIRCAM_API(HRESULT)  Altaircam_put_AFFMPos(HAltaircam h, int iFMPos);
 */
 #if defined(_WIN32)
 ALTAIRCAM_API(HRESULT) Altaircam_Replug(const wchar_t* camId);
+ALTAIRCAM_API(HRESULT) Altaircam_Reset(const wchar_t* camId);
 ALTAIRCAM_API(HRESULT) Altaircam_Enable(const wchar_t* camId, int enable); /* 1 => enable, 0 => disable */
 #else
 ALTAIRCAM_API(HRESULT) Altaircam_Replug(const char* camId);
+ALTAIRCAM_API(HRESULT) Altaircam_Reset(const char* camId);
 ALTAIRCAM_API(HRESULT) Altaircam_Enable(const char* camId, int enable); /* 1 => enable, 0 => disable */
 #endif
 
@@ -1656,7 +1774,6 @@ ALTAIRCAM_API(double)   Altaircam_calc_ClarityFactorV2(const void* pImageData, i
                     64 => RGB64
 */
 ALTAIRCAM_API(void)     Altaircam_deBayerV2(unsigned nFourCC, int nW, int nH, const void* pRaw, void* pRGB, unsigned char nBitDepth, unsigned char nBitCount);
-
 
 #ifndef __ALTAIRCAMFOCUSMOTOR_DEFINED__
 #define __ALTAIRCAMFOCUSMOTOR_DEFINED__
@@ -1814,7 +1931,7 @@ ALTAIRCAM_API(HRESULT)  Altaircam_get_VignetAmountInt(HAltaircam h, int* nAmount
 ALTAIRCAM_API(HRESULT)  Altaircam_put_VignetMidPointInt(HAltaircam h, int nMidPoint);
 ALTAIRCAM_API(HRESULT)  Altaircam_get_VignetMidPointInt(HAltaircam h, int* nMidPoint);
 
-/* obsolete flags */
+/* obsolete pixel format alias */
 #define ALTAIRCAM_FLAG_BITDEPTH10    ALTAIRCAM_FLAG_RAW10  /* pixel format, RAW 10bits */
 #define ALTAIRCAM_FLAG_BITDEPTH12    ALTAIRCAM_FLAG_RAW12  /* pixel format, RAW 12bits */
 #define ALTAIRCAM_FLAG_BITDEPTH14    ALTAIRCAM_FLAG_RAW14  /* pixel format, RAW 14bits */
@@ -1829,7 +1946,7 @@ ALTAIRCAM_API(HRESULT)  Altaircam_log_File(const
                                        filePath);
 ALTAIRCAM_API(HRESULT)  Altaircam_log_Level(unsigned level); /* 0 => none; 1 => error; 2 => debug; 3 => verbose */
 ALTAIRCAM_API(void)     Altaircam_log_str(unsigned level, const char* str);
-ALTAIRCAM_APIV(void)    Altaircam_log(unsigned level, const char* format, ...);
+ALTAIRCAM_APIC(void)    Altaircam_log(unsigned level, const char* format, ...);
 
 #if defined(ALTAIRCAM_LOG)
 #define ALTAIRCAM_LOG_NONE(format, ...)     Altaircam_log(0, format, ##__VA_ARGS__)

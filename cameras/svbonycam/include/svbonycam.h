@@ -1,7 +1,7 @@
 #ifndef __svbonycam_h__
 #define __svbonycam_h__
 
-/* Version: 62.33261.20261122 */
+/* Version: 62.33326.20261129 */
 /*
    Platform & Architecture:
        (1) Win32:
@@ -333,7 +333,7 @@ typedef struct {
 } SvbonycamDeviceV2; /* device instance for enumerating */
 
 /*
-    get the version of this dll/so/dylib, which is: 62.33261.20261122
+    get the version of this dll/so/dylib, which is: 62.33326.20261129
 */
 #if defined(_WIN32)
 SVBONYCAM_API(const wchar_t*)   Svbonycam_Version();
